@@ -59,3 +59,7 @@ for old,new in {
 p.write_text(s, encoding='utf-8')
 PY
 # Preserve the third-party license comments in the downloaded distributions.
+
+# Android reading profiles, touch discovery and one-tap import.
+python3 ../../../../scripts/mobile-optimize.py index.html
+node ../../../../tests/mobile-edition.test.cjs index.html
