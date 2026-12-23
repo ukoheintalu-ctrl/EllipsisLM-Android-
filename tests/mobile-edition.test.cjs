@@ -1,0 +1,45 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
+const htmlPath=process.argv[2]||'app/src/main/assets/index.html';
+const html=fs.readFileSync(htmlPath,'utf8');
+const lib=fs.readFileSync(path.join(path.dirname(htmlPath),'mobile-edition.js'),'utf8');
+let id=0, settings={mobilePerformance:'fast'};
+const env=vm.createContext({console, URL, Date, StateManager:{data:{globalSettings:settings}}, ReactiveStore:{getCharacter:id=>({name:id==='a'?'Mira':'Player'})}, UTILITY:{uuid:()=>String(++id),getDefaultUserCharacter:()=>({id:'player',name:'Player',is_user:true,is_active:true}),getDefaultStorySettings:()=>({}),truncateShortDescription:s=>s.slice(0,100),stripThinking:s=>s}, UIManager:{}});
+// Exercise the *actual* bundled V2 converter, rather than a mock converter.
+const start=html.indexOf('            _convertV2toEllipsis(v2Data) {'),end=html.indexOf('\n            /**',start);
+assert(start>0&&end>start);
+vm.runInContext('const ImportExportService={_createEmptyEllipsisStory:()=>({characters:[],dynamic_entries:[],narratives:[],scenarios:[]}),_createEmptyEllipsisNarrative:()=>({id:UTILITY.uuid(),name:"Imported",state:{chat_history:[],static_entries:[]}}),'+html.slice(start,end)+'};\n'+lib+'\nthis.M=MobileEdition;',env);
+const M=env.M;
+assert.equal(M.offlineResults().length,4);
+assert.equal(M.offlineResults('coastal').length,1);
+for(const p of M.offlineResults()){
+  const story=M.prepareStory(M.fromV2(M.localCard(p),p.name));
+  assert.equal(story.name,p.name);
+  assert(story.characters[1].model_instructions.includes('Respect the premise'));
+  assert.equal(story.narratives[0].state.chat_history.at(-1).content,p.first_mes);
+  assert(story.scenarios.length>=2);
+  assert(story.narratives[0].state.static_entries.length>=2);
+}
+const story=M.fromV2({data:{name:'Mira',description:'D',personality:'P',system_prompt:'S',post_history_instructions:'H',first_mes:'Opening',alternate_greetings:['Other opening'],scenario:'World',mes_example:'{{char}}: Hello',character_book:{entries:[{keys:['moon'],content:'Always available',constant:true},{keys:['key'],content:'Triggered entry'},{keys:['off'],content:'Disabled!',enabled:false}]}}},'Test');
+assert.equal(story.scenarios.length,2);
+assert(story.characters[1].description.includes('P'));
+assert(story.characters[1].model_instructions.includes('H'));
+assert(story.narratives[0].state.static_entries.some(e=>e.content==='Always available'));
+assert(story.dynamic_entries.some(e=>e.content_fields[0]==='Triggered entry'));
+assert(!JSON.stringify(story).includes('Disabled!'));
+const state={apiProvider:'koboldcpp',koboldcpp_context_size:4096,koboldcpp_max_tokens:2048,static_entries:[{title:'World',content:'W'.repeat(50000)},{title:'Moon',content:'Moon lore'}],dynamic_entries:[{triggers:'moon',title:'Moon key',content_fields:['Secret moon key']} ]};
+const c={system_prompt:'Be a storyteller',characters:'Mira',charToAct:{name:'Mira'},history:[{character_id:'player',content:'Go to moon',type:'chat'}]};
+let prompt=M.compactPrompt(c,x=>x,state);
+assert(prompt.text.length<=M.limits(state).chars);
+assert(prompt.text.includes('Go to moon'));
+assert(prompt.text.includes('Secret moon key'));
+assert.equal(M.limits(state).tokens,256);
+assert.equal(M.chooseSpeaker([{name:'Mira',id:'a'},{name:'Ren',id:'b'}],[{type:'chat',content:'Hello Ren'}]),'b');
+settings.mobilePerformance='balanced';
+assert.equal(M.limits(state).tokens,512);
+settings.mobilePerformance='full';
+assert.equal(M.isFast(state),false);
+assert(!M.isFast({apiProvider:'openrouter'}));
+assert.equal(M.esc('<"'), '&lt;&quot;');
+assert(html.includes('quick-import-hub')&&html.includes('MobileEdition.compactPrompt')&&html.includes('onToken: MobileEdition.isFast'));
+assert(html.includes('samplers.max_tokens=Math.min'));
+console.log('PASS: 4 offline stories, actual V2 conversion, alternate starts, prompt and lore preservation, local performance profiles, bounded prompt, relevance, safe card text, integration anchors');
