@@ -1,0 +1,394 @@
+package org.ellipsislm.mobile;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.content.ClipData;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.Voice;
+import android.speech.tts.UtteranceProgressListener;
+import android.util.Base64;
+import android.view.View;
+import android.view.WindowInsets;
+import android.webkit.PermissionRequest;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Toast;
+
+import androidx.webkit.JavaScriptReplyProxy;
+import androidx.webkit.WebViewAssetLoader;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
+
+import org.json.JSONObject;
+import java.io.*;
+import java.util.*;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ConcurrentHashMap;
+
+public final class MainActivity extends Activity {
+    private static final String ORIGIN = "https://appassets.androidplatform.net";
+    private static final String START = ORIGIN + "/assets/index.html";
+    private static final int PICK = 42, SAVE = 43;
+    private static final long MAX_EXPORT = 128L * 1024 * 1024;
+    private WebView web;
+    private ValueCallback<Uri[]> choose;
+    private TextToSpeech tts;
+    private boolean voiceReady;
+    private JavaScriptReplyProxy speechReply, saveReply;
+    private String saveId;
+    private File exportFile;
+    private OutputStream exportStream;
+    private long exportLength;
+    private final Map<String,HttpURLConnection> localCalls = new ConcurrentHashMap<>();
+    private final Set<String> canceledCalls = ConcurrentHashMap.newKeySet();
+
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        web = new WebView(this);
+        web.setBackgroundColor(0xff111827);
+        setContentView(web);
+        if (Build.VERSION.SDK_INT >= 30) {
+            getWindow().setDecorFitsSystemWindows(false);
+            web.setOnApplyWindowInsetsListener((v, insets) -> {
+                android.graphics.Insets edges = insets.getInsets(
+                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                v.setPadding(edges.left, edges.top, edges.right, edges.bottom);
+                return insets;
+            });
+            web.requestApplyInsets();
+        }
+        WebSettings settings = web.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(true); // only user-selected content:// documents
+        settings.setAllowFileAccessFromFileURLs(false);
+        settings.setAllowUniversalAccessFromFileURLs(false);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        settings.setJavaScriptCanOpenWindowsAutomatically(false);
+        settings.setSupportMultipleWindows(false);
+        settings.setMediaPlaybackRequiresUserGesture(true);
+        settings.setTextZoom(100);
+        final WebViewAssetLoader loader = new WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this)).build();
+        web.setWebViewClient(new WebViewClient() {
+            @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                Uri uri = request.getUrl();
+                if (sameOrigin(uri)) {
+                    WebResourceResponse found = loader.shouldInterceptRequest(uri);
+                    if (found != null) return found;
+                    return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found",
+                        Collections.emptyMap(), new ByteArrayInputStream(new byte[0]));
+                }
+                return null;
+            }
+            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                Uri uri = request.getUrl();
+                if (sameOrigin(uri) && "/assets/index.html".equals(uri.getPath())) return false;
+                if (request.isForMainFrame() && "https".equals(uri.getScheme())) openExternal(uri);
+                return true;
+            }
+        });
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override public void onPermissionRequest(PermissionRequest request) { request.deny(); }
+            @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
+                                                        FileChooserParams params) {
+                if (choose != null) choose.onReceiveValue(null);
+                choose = callback;
+                try {
+                    Intent pick = params.createIntent();
+                    startActivityForResult(pick, PICK);
+                    return true;
+                } catch (Exception e) {
+                    choose.onReceiveValue(null); choose = null;
+                    toast("No compatible file picker is installed.");
+                    return true;
+                }
+            }
+        });
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            new AlertDialog.Builder(this).setTitle("Update Android System WebView")
+                .setMessage("EllipsisLM needs a current Android System WebView for safe file saving and voice playback.")
+                .setPositiveButton("Close", (d,w) -> finish()).setCancelable(false).show();
+            return;
+        }
+        WebViewCompat.addWebMessageListener(web, "EllipsisNative", Collections.singleton(ORIGIN),
+            (view, message, origin, mainFrame, reply) -> {
+                if (!mainFrame || !sameOrigin(origin)) return;
+                String id = "";
+                try {
+                    String raw = message.getData();
+                    if (raw == null || raw.length() > 900000) throw new IOException("Message too large.");
+                    JSONObject json = new JSONObject(raw);
+                    id = json.optString("id");
+                    String action = json.getString("action");
+                    switch (action) {
+                        case "external":
+                            Uri uri = Uri.parse(json.getString("url"));
+                            if (!"https".equals(uri.getScheme()) || uri.getHost()==null)
+                                throw new IOException("Only HTTPS links may be opened.");
+                            openExternal(uri); response(reply,id,true,""); break;
+                        case "copy":
+                            ((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE))
+                                .setPrimaryClip(ClipData.newPlainText("EllipsisLM setup",json.getString("text")));
+                            response(reply,id,true,""); break;
+                        case "kobold":
+                            localRequest(json,reply,id); break;
+                        case "koboldAbort":
+                            String target=json.getString("target");
+                            canceledCalls.add(target);
+                            HttpURLConnection active=localCalls.remove(target);
+                            if (active!=null) active.disconnect();
+                            response(reply,id,true,""); break;
+                        case "speak":
+                            speak(json.getString("text"), reply);
+                            response(reply,id,true,""); break;
+                        case "stopSpeech":
+                            if (tts != null) tts.stop();
+                            speechEvent(false); response(reply,id,true,""); break;
+                        case "saveStart":
+                            if (exportFile != null) throw new IOException("A save is already in progress.");
+                            exportFile = File.createTempFile("ellipsis-export-", ".bin", getCacheDir());
+                            exportStream = new BufferedOutputStream(new FileOutputStream(exportFile));
+                            exportLength = 0;
+                            response(reply,id,true,""); break;
+                        case "saveChunk":
+                            if (exportStream == null) throw new IOException("No export started.");
+                            byte[] bytes = Base64.decode(json.getString("data"), Base64.DEFAULT);
+                            if (exportLength + bytes.length > MAX_EXPORT) throw new IOException("Export exceeds 128 MB.");
+                            exportStream.write(bytes); exportLength += bytes.length;
+                            response(reply,id,true,""); break;
+                        case "saveCancel":
+                            if (saveReply == null) clearExport();
+                            response(reply,id,true,""); break;
+                        case "saveFinish":
+                            if (exportStream == null) throw new IOException("No export started.");
+                            exportStream.close(); exportStream = null;
+                            String name = json.optString("name", "EllipsisLM-backup.zip").replaceAll("[/\\\\\\p{Cntrl}]+","_");
+                            if (name.length() > 180) name = name.substring(0,180);
+                            if (name.trim().isEmpty()) name = "EllipsisLM-backup.zip";
+                            String mime = json.optString("mime","application/octet-stream");
+                            if (!mime.matches("[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+")) mime = "application/octet-stream";
+                            Intent save = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                                .addCategory(Intent.CATEGORY_OPENABLE).setType(mime)
+                                .putExtra(Intent.EXTRA_TITLE, name);
+                            saveReply = reply; saveId = id;
+                            startActivityForResult(save, SAVE);
+                            break; // respond only once user chooses or cancels
+                        default: throw new IOException("Unknown app action.");
+                    }
+                } catch (Exception e) {
+                    if (saveReply == reply && Objects.equals(saveId,id)) {
+                        saveReply=null; saveId=null; clearExport();
+                    }
+                    response(reply,id,false,e.getMessage() == null ? "Operation failed." : e.getMessage());
+                }
+            }
+        );
+        tts = new TextToSpeech(this, status -> {
+            voiceReady = status == TextToSpeech.SUCCESS;
+            if (voiceReady && tts != null) tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                @Override public void onStart(String id) { runOnUiThread(() -> speechEvent(true)); }
+                @Override public void onDone(String id) {
+                    if (id.endsWith("-last")) runOnUiThread(() -> speechEvent(false));
+                }
+                @Override public void onError(String id) { runOnUiThread(() -> {
+                    speechEvent(false); toast("Offline voice playback failed.");
+                }); }
+            });
+        });
+        web.loadUrl(START);
+    }
+
+    // A native loopback-only transport preserves KoboldCPP streaming without
+    // degrading WebView TLS protection or exposing other network destinations.
+    private void localRequest(JSONObject json, JavaScriptReplyProxy reply, String id) throws Exception {
+        String path=json.getString("path"), method=json.getString("method");
+        if (!(path.equals("/v1/models") && method.equals("GET")) &&
+            !(path.equals("/v1/chat/completions") && method.equals("POST")) &&
+            !(path.equals("/api/extra/abort") && method.equals("POST")) &&
+            !(path.equals("/api/v1/model") && method.equals("GET")))
+            throw new IOException("Only local KoboldCPP text inference is permitted.");
+        final String body=json.optString("body","");
+        if (body.length()>700000) throw new IOException("Local request is too large.");
+        new Thread(() -> {
+            HttpURLConnection conn=null;
+            try {
+                if (canceledCalls.contains(id)) return;
+                conn=(HttpURLConnection)new URL("http://127.0.0.1:5001"+path).openConnection();
+                localCalls.put(id,conn);
+                if (canceledCalls.contains(id)) return;
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(5000);
+                conn.setReadTimeout(300000);
+                conn.setRequestMethod(method);
+                if (method.equals("POST")) {
+                    conn.setDoOutput(true);
+                    conn.setRequestProperty("Content-Type","application/json");
+                    byte[] data=body.getBytes(StandardCharsets.UTF_8);
+                    conn.setFixedLengthStreamingMode(data.length);
+                    try(OutputStream out=conn.getOutputStream()){out.write(data);}
+                }
+                int status=conn.getResponseCode();
+                if (status>=300 && status<400) throw new IOException("Local redirects are not allowed.");
+                sendLocal(reply,new JSONObject().put("event","koboldHeaders").put("id",id)
+                    .put("status",status).put("contentType",conn.getContentType()==null?"application/json":conn.getContentType()));
+                InputStream stream=status>=400?conn.getErrorStream():conn.getInputStream();
+                if (stream!=null) try(InputStream input=stream) {
+                    byte[] buffer=new byte[8192]; int n; long total=0;
+                    while (!canceledCalls.contains(id) && (n=input.read(buffer))!=-1) {
+                        total+=n;
+                        if(total>32L*1024*1024) throw new IOException("Local response exceeded size limit.");
+                        sendLocal(reply,new JSONObject().put("event","koboldChunk").put("id",id)
+                            .put("data",Base64.encodeToString(buffer,0,n,Base64.NO_WRAP)));
+                    }
+                }
+                sendLocal(reply,new JSONObject().put("event","koboldEnd").put("id",id));
+            } catch(Exception e) {
+                try { sendLocal(reply,new JSONObject().put("event","koboldError").put("id",id)
+                    .put("detail","Local KoboldCPP connection failed. Check that it is running in Termux on port 5001.")); }
+                catch(Exception ignored){}
+            } finally {
+                localCalls.remove(id); canceledCalls.remove(id);
+                if(conn!=null) conn.disconnect();
+            }
+        }).start();
+    }
+    private void sendLocal(JavaScriptReplyProxy reply, JSONObject message) {
+        runOnUiThread(() -> { try { reply.postMessage(message.toString()); } catch(Exception ignored){} });
+    }
+
+    private boolean sameOrigin(Uri uri) {
+        return "https".equals(uri.getScheme())
+            && "appassets.androidplatform.net".equals(uri.getHost())
+            && (uri.getPort() == -1 || uri.getPort() == 443);
+    }
+
+    private void openExternal(Uri uri) {
+        if (!"https".equals(uri.getScheme())) return;
+        try { startActivity(new Intent(Intent.ACTION_VIEW, uri)); }
+        catch (Exception e) { toast("No browser available."); }
+    }
+
+    private void speak(String text, JavaScriptReplyProxy reply) throws IOException {
+        if (!voiceReady || tts == null) throw new IOException("Android voice is not ready. Install or enable an offline voice in your phone settings.");
+        Voice voice = tts.getVoice();
+        if (voice == null || voice.isNetworkConnectionRequired()) {
+            Set<Voice> voices = tts.getVoices();
+            if (voices != null) for (Voice v : voices) {
+                if (!v.isNetworkConnectionRequired() && v.getLocale().getLanguage().equals(Locale.getDefault().getLanguage())) {
+                    voice = v; break;
+                }
+            }
+            if (voice == null || voice.isNetworkConnectionRequired()) {
+                if (voices != null) for (Voice v: voices) if (!v.isNetworkConnectionRequired() && v.getLocale().getLanguage().equals("en")) { voice=v;break; }
+            }
+        }
+        if (voice == null || voice.isNetworkConnectionRequired()) throw new IOException("No offline speech voice is installed. Download a voice in Android Text-to-speech settings.");
+        if (tts.setVoice(voice) != TextToSpeech.SUCCESS) throw new IOException("The offline voice could not start.");
+        if (text.trim().isEmpty()) return;
+        if (text.length() > 100000) throw new IOException("Speech text is too long.");
+        tts.stop(); speechReply = reply;
+        int max = Math.min(3500, TextToSpeech.getMaxSpeechInputLength()-1);
+        String session = UUID.randomUUID().toString();
+        int start=0, seq=0;
+        while (start < text.length()) {
+            int end = Math.min(start + max, text.length());
+            if (end < text.length()) {
+                int space=text.lastIndexOf(' ', end);
+                if (space > start + max/2) end=space+1;
+                if (Character.isHighSurrogate(text.charAt(end-1))) end--;
+            }
+            String part=text.substring(start,end);
+            int result=tts.speak(part, seq==0 ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD, null,
+                                session+"-"+seq+(end==text.length()?"-last":""));
+            if (result != TextToSpeech.SUCCESS) { tts.stop(); speechEvent(false); throw new IOException("Offline voice rejected the text."); }
+            start=end; seq++;
+        }
+    }
+
+    private void response(JavaScriptReplyProxy reply,String id,boolean ok,String detail) {
+        if (reply == null) return;
+        try { reply.postMessage(new JSONObject().put("id",id).put("ok",ok).put("detail",detail).toString()); }
+        catch (Exception ignored) {}
+    }
+    private void speechEvent(boolean active) {
+        if (speechReply == null) return;
+        try { speechReply.postMessage(new JSONObject().put("event","speech").put("active",active).toString()); }
+        catch (Exception ignored) {}
+    }
+    private void toast(String text) { Toast.makeText(this,text,Toast.LENGTH_LONG).show(); }
+    private void clearExport() {
+        if (exportStream != null) try { exportStream.close(); } catch(IOException ignored) {}
+        exportStream=null;
+        if (exportFile != null) exportFile.delete();
+        exportFile=null; exportLength=0;
+    }
+
+    @Override protected void onActivityResult(int requestCode,int resultCode,Intent data) {
+        super.onActivityResult(requestCode,resultCode,data);
+        if (requestCode==PICK && choose != null) {
+            ValueCallback<Uri[]> cb=choose; choose=null;
+            Uri[] result=WebChromeClient.FileChooserParams.parseResult(resultCode,data);
+            cb.onReceiveValue(result);
+        } else if (requestCode == SAVE && saveReply != null) {
+            final JavaScriptReplyProxy reply=saveReply;
+            final String id=saveId;
+            final File source=exportFile;
+            saveReply=null; saveId=null;
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+                clearExport(); response(reply,id,false,"Save canceled."); return;
+            }
+            final Uri dest=data.getData();
+            // The picker grants access to this single user-selected document.
+            new Thread(() -> {
+                boolean ok=false;
+                String detail="";
+                try (InputStream input=new BufferedInputStream(new FileInputStream(source));
+                     OutputStream out=getContentResolver().openOutputStream(dest,"w")) {
+                    if (out==null) throw new IOException("Could not open destination.");
+                    byte[] b=new byte[65536]; int n;
+                    while ((n=input.read(b))!=-1) out.write(b,0,n);
+                    out.flush(); ok=true;
+                } catch(Exception e) { detail="Could not save your file."; }
+                final boolean success=ok; final String msg=detail;
+                runOnUiThread(() -> {
+                    clearExport(); response(reply,id,success,msg);
+                    if (success) toast("File saved.");
+                });
+            }).start();
+        }
+    }
+
+    @Override protected void onPause() {
+        super.onPause();
+        if (tts != null) tts.stop();
+        speechEvent(false);
+        if (web != null) web.onPause();
+    }
+    @Override protected void onResume() { super.onResume(); if (web != null) web.onResume(); }
+    @Override public void onBackPressed() {
+        new AlertDialog.Builder(this).setMessage("Close EllipsisLM? Your stories remain saved on this device.")
+            .setNegativeButton("Stay",null).setPositiveButton("Close",(d,w)->finish()).show();
+    }
+    @Override protected void onDestroy() {
+        for (HttpURLConnection conn : localCalls.values()) conn.disconnect();
+        localCalls.clear();
+        if (tts != null) { tts.stop(); tts.shutdown(); }
+        if (choose != null) { choose.onReceiveValue(null); choose=null; }
+        clearExport();
+        if (web != null) { web.stopLoading(); web.destroy(); }
+        super.onDestroy();
+    }
+}

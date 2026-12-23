@@ -1,0 +1,7 @@
+EllipsisLM mobile port, based on the user-supplied single-file EllipsisLM v1.2.4.
+Upstream: https://github.com/pacmanincarnate/EllipsisLM
+Upstream license: Apache License, Version 2.0 (see LICENSE).
+Changes: Android app shell, locally bundled story engine, free-only OpenRouter
+router, Pollinations Classic integration, Android offline TTS, Android file
+picker and export, procedural background ambience, and Android CI build.
+This is an unofficial build, not endorsed by the upstream author.

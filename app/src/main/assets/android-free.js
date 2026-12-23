@@ -1,0 +1,185 @@
+/* EllipsisLM Android: free-only network and native integrations. */
+(() => {
+    'use strict';
+    const allowed = Object.freeze(['openrouter/free','openai/gpt-oss-120b:free','openai/gpt-oss-20b:free']);
+    const native = window.EllipsisNative;
+    const originalFetch = window.fetch.bind(window);
+    const pending = new Map(), streams = new Map();
+    let seq = 0;
+    const uid = () => 'android-'+Date.now()+'-'+(++seq);
+    function call(action, payload={}) {
+        if (!native) return Promise.reject(new Error('Native Android service is unavailable.'));
+        const id=uid();
+        return new Promise((resolve,reject) => {
+            pending.set(id,{resolve,reject});
+            native.postMessage(JSON.stringify({id,action,...payload}));
+        });
+    }
+    function finish(s,id,error) {
+        streams.delete(id);
+        if (s.signal) s.signal.removeEventListener('abort',s.abort);
+        if (error) {
+            if (s.controller) s.controller.error(error); else s.reject(error);
+        } else if(s.controller) s.controller.close();
+    }
+    if(native) native.onmessage = ({data}) => {
+        let msg; try { msg=JSON.parse(data); } catch { return; }
+        if(msg.event==='speech') { window.dispatchEvent(new CustomEvent('ellipsis-speech',{detail:msg.active})); return; }
+        if(msg.event?.startsWith('kobold')) {
+            const s=streams.get(msg.id);
+            if(!s)return;
+            if(msg.event==='koboldHeaders') {
+                const body = new ReadableStream({start(controller){s.controller=controller;}, cancel(){s.abort();}});
+                s.resolve(new Response(body,{status:msg.status,headers:{'Content-Type':msg.contentType}}));
+            } else if(msg.event==='koboldChunk' && s.controller) {
+                s.controller.enqueue(Uint8Array.from(atob(msg.data),c=>c.charCodeAt(0)));
+            } else if(msg.event==='koboldEnd') finish(s,msg.id);
+            else if(msg.event==='koboldError') finish(s,msg.id,new TypeError(msg.detail));
+            return;
+        }
+        const p=pending.get(msg.id);
+        if(p){pending.delete(msg.id);msg.ok?p.resolve(msg.detail):p.reject(new Error(msg.detail));}
+    };
+    function localFetch(url, method, body, signal) {
+        if (!native) return originalFetch(url.href,{method,body,signal});
+        const id=uid();
+        return new Promise((resolve,reject)=>{
+            const s={resolve,reject,signal};
+            s.abort=()=>{
+                if(!streams.has(id))return;
+                finish(s,id,new DOMException('Aborted','AbortError'));
+                call('koboldAbort',{target:id}).catch(()=>{});
+            };
+            streams.set(id,s);
+            if(signal?.aborted){s.abort();return;}
+            signal?.addEventListener('abort',s.abort,{once:true});
+            native.postMessage(JSON.stringify({id,action:'kobold',path:url.pathname,method,body:body||''}));
+        });
+    }
+    const assertAllowed=(_settings,model,modality='text')=>{
+        if(!allowed.includes(model) || !['text','vision'].includes(modality))
+            throw new Error('Free-only Android edition: select a free text/vision model. No paid fallback.');
+        if(modality==='vision' && model!=='openrouter/free')
+            throw new Error('Use the Free Models Router for image understanding.');
+    };
+    const validBody=p=>{
+        if(!p||!allowed.includes(p.model)||p.models||p.route||p.plugins||p.tools||p.tool_choice||p.response_format?.type==='image'
+            ||(p.modalities&&(!Array.isArray(p.modalities)||p.modalities.some(x=>x!=='text')))
+            ||p.audio||p.image_config||p.web_search_options)
+            throw new Error('This request is not a permitted free text or vision request.');
+        return p;
+    };
+    // Guard every inference request, including imported settings and hidden desktop controls.
+    window.fetch=async (input,init={})=>{
+        const url=new URL(typeof input==='string'||input instanceof URL?String(input):input.url,window.location.href);
+        const method=(init.method||(input instanceof Request?input.method:'GET')).toUpperCase();
+        if(url.protocol==='http:' && ['localhost','127.0.0.1'].includes(url.hostname) && url.port==='5001'){
+            if(!['/v1/models','/api/v1/model','/v1/chat/completions','/api/extra/abort'].includes(url.pathname)||url.search)
+                throw new Error('Only local KoboldCPP text inference is available.');
+            return localFetch(url,method,init.body,init.signal);
+        }
+        if(url.protocol==='http:')throw new Error('Only HTTPS services and on-device KoboldCPP are permitted.');
+        if(url.hostname==='openrouter.ai' && url.pathname.startsWith('/api/')){
+            if(method==='POST'){
+                if(url.pathname!=='/api/v1/chat/completions')throw new Error('Paid or unsupported API blocked.');
+                const body=typeof init.body==='string'?JSON.parse(init.body):null;
+                validBody(body);
+                return originalFetch(input,{...init,redirect:'error'});
+            }
+            if(method!=='GET'||!['/api/v1/models','/api/v1/key','/api/v1/auth/key'].includes(url.pathname))
+                throw new Error('Unsupported OpenRouter API blocked.');
+        } else if (['generativelanguage.googleapis.com','api.openai.com','nano-gpt.com','gen.pollinations.ai'].includes(url.hostname)) {
+            throw new Error('Paid-capable service is disabled in this free edition.');
+        } else if (url.hostname==='image.pollinations.ai') {
+            if(method!=='GET'||!url.pathname.startsWith('/prompt/')||url.searchParams.has('key')||url.searchParams.has('model'))
+                throw new Error('Only the no-account Pollinations Classic endpoint is permitted.');
+        } else if(!['GET','HEAD'].includes(method)) {
+            throw new Error('Unsupported network write blocked in this edition.');
+        }
+        // Never forward external authorization headers to an unapproved host.
+        const headers=new Headers(init.headers||(input instanceof Request?input.headers:undefined));
+        if(headers.has('Authorization')&&url.hostname!=='openrouter.ai')throw new Error('Unknown credential destination.');
+        return originalFetch(input,init);
+    };
+    function external(url) {
+        if(native) return call('external',{url}).catch(e=>alert(e.message));
+        window.open(url,'_blank','noopener,noreferrer');
+    }
+    function connect() {
+        external('https://openrouter.ai/keys');
+    }
+    async function copy(text) {
+        if(native) await call('copy',{text});
+        else await navigator.clipboard.writeText(text);
+        alert('Copied. Paste into Termux.');
+    }
+    let exportBusy=false;
+    async function saveAnchor(anchor) {
+        if(exportBusy){alert('Another file save is in progress.');return;}
+        exportBusy=true;
+        try{
+            const response=await originalFetch(anchor.href);
+            const blob=await response.blob();
+            if(blob.size>128*1024*1024)throw new Error('This file is larger than the 128 MB mobile export limit.');
+            await call('saveStart');
+            for(let pos=0;pos<blob.size;pos+=192000){
+                const bytes=new Uint8Array(await blob.slice(pos,pos+192000).arrayBuffer());
+                let bin='';for(let i=0;i<bytes.length;i+=8192)bin+=String.fromCharCode(...bytes.subarray(i,i+8192));
+                await call('saveChunk',{data:btoa(bin)});
+            }
+            await call('saveFinish',{name:anchor.download||'EllipsisLM-backup.zip',mime:blob.type||'application/octet-stream'});
+        }catch(e){await call('saveCancel').catch(()=>{});if(e.message!=='Save canceled.')alert(e.message);}
+        finally{exportBusy=false;}
+    }
+    if(native){
+        const originalClick=HTMLAnchorElement.prototype.click;
+        HTMLAnchorElement.prototype.click=function(){
+            if(this.hasAttribute('download')&&/^(blob:|data:)/.test(this.href)){saveAnchor(this);return;}
+            originalClick.call(this);
+        };
+        document.addEventListener('click',e=>{
+            const a=e.target.closest?.('a[href]');if(!a)return;
+            if(a.hasAttribute('download')&&/^(blob:|data:)/.test(a.href)){e.preventDefault();saveAnchor(a);}
+            else if(a.target==='_blank'&&a.href.startsWith('https://')){e.preventDefault();external(a.href);}
+        },true);
+    }
+    async function downloadInstaller() {
+        const a=document.createElement('a');
+        const response=await originalFetch('./kobold-install.sh');
+        const blob=new Blob([await response.text()],{type:'text/plain'});
+        a.href=URL.createObjectURL(blob); a.download='kobold-install.sh';
+        if(native) await saveAnchor(a); else a.click();
+        URL.revokeObjectURL(a.href);
+    }
+    async function speak(text){await call('speak',{text:String(text)});}
+    function stopSpeech(){return call('stopSpeech').catch(()=>{});}
+    function makeAmbient(ctx, mood) {
+        // Original procedural 24-second instrumental pad, not a cloud music model.
+        const duration=24,sr=22050,n=duration*sr,buf=ctx.createBuffer(1,n,sr),out=buf.getChannelData(0);
+        const minor=/danger|dark|fear|fight|storm|battle|horror|sad|threat|night/i.test(mood);
+        const notes=minor?[110,130.8128,164.8138,220]:[110,138.5913,164.8138,220];
+        for(let i=0;i<n;i++){
+            const t=i/sr;
+            const envelope=Math.min(1,t/1.5,(duration-t)/1.5);
+            let value=0;
+            for(let k=0;k<notes.length;k++){
+                const slow=.65+.35*Math.sin(2*Math.PI*t/(8+k*2)+k);
+                value+=.035*slow*Math.sin(2*Math.PI*notes[k]*t+k*.4);
+                value+=.006*Math.sin(2*Math.PI*notes[k]*2*t);
+            }
+            out[i]=value*envelope;
+        }
+        return buf;
+    }
+    function sanitizeBackup(obj){
+        const result=JSON.parse(JSON.stringify(obj));
+        function walk(o){if(!o||typeof o!=='object')return;for(const k of Object.keys(o)){
+            if(/^(?:openRouterKey|geminiApiKey|nanoGPTKey|customApiKey|visionBridgeOpenRouterKey|imageGenOpenRouterKey|imageGenNanoGPTKey)$/i.test(k))o[k]='';
+            else walk(o[k]);
+        }}
+        walk(result);return result;
+    }
+    window.EllipsisFreeModels=Object.freeze({models:allowed,assertAllowed,connect});
+    window.AndroidFree=Object.freeze({call,copy,external,speak,stopSpeech,makeAmbient,sanitizeBackup,validBody,downloadInstaller});
+    window.EllipsisInstall=Object.freeze({install:()=>alert('EllipsisLM is already installed as an Android app.')});
+})();
