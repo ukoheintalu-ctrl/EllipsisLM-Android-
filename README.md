@@ -2,7 +2,7 @@
 
 This is an Android Studio / Gradle application project based on the supplied EllipsisLM v1.2.4 browser engine. It packages the engine with a native Android Activity, an app-private HTTPS virtual origin, native file selection/saving, and Android Text-to-speech. It does not depend on the previously hosted EllipsisLM website.
 
-**Build status:** frontend scripts, XML, shell syntax and simulated free-only policy/loopback transport passed checks. The current build environment has no Android SDK, compiler or emulator. The Android Java code and APK have not yet been compiled or run on a phone. Do not treat this source ZIP as an APK.
+**Build status:** Android APK compilation, Android lint, frontend tests, APK signature verification and checksum validation passed in [GitHub Actions run 51378644274](https://github.com/ukoheintalu-ctrl/EllipsisLM-Android-/actions/runs/51378644274). The app has not yet been installed or tested on an actual Android phone. The workflow artifact contains a signed debug APK.
 
 ## Build the APK for free
 
