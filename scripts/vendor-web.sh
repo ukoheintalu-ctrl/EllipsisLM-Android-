@@ -63,3 +63,7 @@ PY
 # Android reading profiles, touch discovery and one-tap import.
 python3 ../../../../scripts/mobile-optimize.py index.html
 node ../../../../tests/mobile-edition.test.cjs index.html
+
+# World Discovery: online references + original local adventures.
+python3 ../../../../scripts/world-optimize.py index.html
+node ../../../../tests/world-discovery.test.cjs index.html
