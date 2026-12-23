@@ -54,3 +54,10 @@ You may enable Vision Bridge with OpenRouter's Free Models Router for text-only 
 - Files: Android's system picker is used. Single export size limit is 128 MB; imported material is subject to device memory. Full backup omits configured API secret fields. Export a backup before uninstalling.
 - No payment details or secrets are packaged. Provider quotas are subject to change. Remote asset discovery and cloud generation require internet; local inference and basic bundled UI do not after the provider and assets are installed. Accessing external images or using cloud AI may transmit story information to those services.
 - Upstream source code is Apache-2.0 licensed. See LICENSE and NOTICE. Two embedded third-party Firebase key literals were removed before public publication; related third-party discovery integrations may not work.
+
+## Android 1.1: mobile reading and discovery
+
+- Discover stories opens four original offline story packs, with no login or downloads. Public Chub and Wyvern search uses a limited, read-only native HTTPS bridge. Online provider availability may vary.
+- **Quick import & read** saves available characters, descriptions, prompts, scenario lore, greetings and lorebook entries, then starts the imported narrative. Quick import skips optional portraits to prioritize speed. Save keeps the story in the library without starting it.
+- **Settings → KoboldCPP → Phone performance**: Fast (256 output tokens), Balanced (512), or Full (existing model settings and agents). Fast and Balanced use a compact prompt, select speakers locally, show streamed text and skip automatic secondary AI requests; story data is not deleted. Full restores the desktop-style engine. Actual speed and response quality depend on the phone and GGUF model.
+- Existing working Termux/KoboldCPP installation and model do not need reinstalling. Back up your stories and settings before replacing a debug APK; Android requires identical signing keys for an in-place update.
