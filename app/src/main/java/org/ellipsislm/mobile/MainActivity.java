@@ -143,6 +143,8 @@ public final class MainActivity extends Activity {
                             ((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE))
                                 .setPrimaryClip(ClipData.newPlainText("EllipsisLM setup",json.getString("text")));
                             response(reply,id,true,""); break;
+                        case "hubGet":
+                            publicHubGet(json.getString("url"),reply,id); break;
                         case "kobold":
                             localRequest(json,reply,id); break;
                         case "koboldAbort":
@@ -209,6 +211,49 @@ public final class MainActivity extends Activity {
             });
         });
         web.loadUrl(START);
+    }
+
+    // Only public, read-only discovery endpoints. No bridge to arbitrary hosts,
+    // redirects, cookies, tokens, private addresses or model requests.
+    private void publicHubGet(String address, JavaScriptReplyProxy reply, String id) throws Exception {
+        if (address.length()>4096) throw new IOException("Hub URL too long.");
+        URL url=new URL(address);
+        String host=url.getHost(), path=url.getPath();
+        boolean chub=host.equalsIgnoreCase("api.chub.ai") &&
+            (path.equals("/search") || path.matches("/api/characters/[A-Za-z0-9_./%+~@-]+"));
+        boolean wyvern=host.equalsIgnoreCase("api.wyvern.chat") &&
+            (path.equals("/characters/public") || path.matches("/characters/[A-Za-z0-9_-]+"));
+        if (!url.getProtocol().equals("https") || url.getUserInfo()!=null ||
+            (url.getPort()!=-1 && url.getPort()!=443) || path.contains("..") ||
+            path.toLowerCase(Locale.ROOT).contains("%2e") || !(chub || wyvern))
+            throw new IOException("Unsupported public discovery endpoint.");
+        new Thread(() -> {
+            HttpURLConnection conn=null;
+            try {
+                conn=(HttpURLConnection)url.openConnection();
+                conn.setRequestMethod("GET");
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(12000);
+                conn.setRequestProperty("Accept","application/json");
+                int status=conn.getResponseCode();
+                if (status!=200) throw new IOException("Hub HTTP "+status);
+                if (conn.getContentLengthLong()>2097152) throw new IOException("Hub response too large.");
+                ByteArrayOutputStream out=new ByteArrayOutputStream();
+                try(InputStream in=conn.getInputStream()){
+                    byte[] buf=new byte[8192]; int n;
+                    while((n=in.read(buf))!=-1){
+                        if(out.size()+n>2097152)throw new IOException("Hub response too large.");
+                        out.write(buf,0,n);
+                    }
+                }
+                String result=new String(out.toByteArray(),StandardCharsets.UTF_8);
+                runOnUiThread(() -> response(reply,id,true,result));
+            } catch(Exception e) {
+                String detail=e.getMessage()==null?"Public hub unavailable.":e.getMessage();
+                runOnUiThread(() -> response(reply,id,false,detail));
+            } finally {if(conn!=null)conn.disconnect();}
+        }).start();
     }
 
     // A native loopback-only transport preserves KoboldCPP streaming without
