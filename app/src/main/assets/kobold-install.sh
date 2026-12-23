@@ -18,13 +18,14 @@ echo 'Use Wi-Fi, leave several GB of storage free, and keep Termux open.'
 read -r -p 'Continue? [y/N] ' answer
 case "$answer" in y|Y|yes|YES) ;; *) echo 'Canceled.'; exit 0;; esac
 pkg update
-pkg install -y git wget python clang make openssl curl
+pkg install -y git wget python clang make openssl curl libandroid-spawn
 # Official build guide: https://github.com/LostRuins/koboldcpp#compiling-on-android-termux-installation
 if [ ! -d "$ROOT/koboldcpp/.git" ]; then
   git clone --depth 1 --branch concedo https://github.com/LostRuins/koboldcpp.git "$ROOT/koboldcpp"
 fi
 cd "$ROOT/koboldcpp"
-make -j 2
+# Termux provides spawn.h and posix_spawn via libandroid-spawn. Preserve upstream build flags.
+LDFLAGS="${LDFLAGS:-} -L$PREFIX/lib -landroid-spawn" make -j 2
 if [ ! -s "$MODEL" ]; then
   wget --continue --output-document="$MODEL.part" "$MODEL_URL"
   mv "$MODEL.part" "$MODEL"
