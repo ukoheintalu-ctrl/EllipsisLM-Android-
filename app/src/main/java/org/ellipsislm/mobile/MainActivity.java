@@ -144,7 +144,9 @@ public final class MainActivity extends Activity {
                                 .setPrimaryClip(ClipData.newPlainText("EllipsisLM setup",json.getString("text")));
                             response(reply,id,true,""); break;
                         case "hubGet":
-                            publicHubGet(json.getString("url"),reply,id); break;
+                            publicHubGet(json.getString("url"),reply,id,false); break;
+                        case "worldGet":
+                            publicHubGet(json.getString("url"),reply,id,true); break;
                         case "kobold":
                             localRequest(json,reply,id); break;
                         case "koboldAbort":
@@ -215,7 +217,7 @@ public final class MainActivity extends Activity {
 
     // Only public, read-only discovery endpoints. No bridge to arbitrary hosts,
     // redirects, cookies, tokens, private addresses or model requests.
-    private void publicHubGet(String address, JavaScriptReplyProxy reply, String id) throws Exception {
+    private void publicHubGet(String address, JavaScriptReplyProxy reply, String id, boolean world) throws Exception {
         if (address.length()>4096) throw new IOException("Hub URL too long.");
         URL url=new URL(address);
         String host=url.getHost(), path=url.getPath();
@@ -223,9 +225,29 @@ public final class MainActivity extends Activity {
             (path.equals("/search") || path.matches("/api/characters/[A-Za-z0-9_./%+~@-]+"));
         boolean wyvern=host.equalsIgnoreCase("api.wyvern.chat") &&
             (path.equals("/characters/public") || path.matches("/characters/[A-Za-z0-9_-]+"));
+        // World references are limited to public, read-only MediaWiki APIs and
+        // specific publisher pages. Never send cookies, credentials, or arbitrary URLs.
+        String h=host.toLowerCase(Locale.ROOT);
+        boolean api=(h.equals("en.wikipedia.org") && path.equals("/w/api.php")) ||
+            ((Arrays.asList("naruto.fandom.com","harrypotter.fandom.com","onepiece.fandom.com",
+                "genshin-impact.fandom.com","starwars.fandom.com","witcher.fandom.com").contains(h)) &&
+                path.equals("/api.php")) ||
+            ((Arrays.asList("azurlane.koumakan.jp","tolkiengateway.net").contains(h)) &&
+                (path.equals("/w/api.php")||path.equals("/api.php"))) ||
+            ((Arrays.asList("en.uesp.net","bulbapedia.bulbagarden.net").contains(h)) && path.equals("/w/api.php"));
+        Uri worldUri=Uri.parse(address);
+        boolean wiki=api && "query".equals(worldUri.getQueryParameter("action")) &&
+            worldUri.getQueryParameters("action").size()==1 &&
+            ("search".equals(worldUri.getQueryParameter("list")) ||
+             "extracts|info".equals(worldUri.getQueryParameter("prop")));
+        boolean official=url.getQuery()==null &&
+            ((h.equals("naruto-official.com")&&path.equals("/en/about")) ||
+            (h.equals("azurlane.yo-star.com")&&path.equals("/")) ||
+            (h.equals("www.harrypotter.com")&&Arrays.asList("/fact-file/locations/hogwarts",
+                "/fact-file/characters-and-pets/harry-potter").contains(path)));
         if (!url.getProtocol().equals("https") || url.getUserInfo()!=null ||
             (url.getPort()!=-1 && url.getPort()!=443) || path.contains("..") ||
-            path.toLowerCase(Locale.ROOT).contains("%2e") || !(chub || wyvern))
+            path.toLowerCase(Locale.ROOT).contains("%2e") || !(world ? (wiki || official) : (chub || wyvern)))
             throw new IOException("Unsupported public discovery endpoint.");
         new Thread(() -> {
             HttpURLConnection conn=null;
@@ -235,7 +257,8 @@ public final class MainActivity extends Activity {
                 conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(8000);
                 conn.setReadTimeout(12000);
-                conn.setRequestProperty("Accept","application/json");
+                conn.setRequestProperty("Accept",world&&official?"text/html":"application/json");
+                if(world)conn.setRequestProperty("User-Agent","EllipsisLM-Android/1.2 (https://github.com/ukoheintalu-ctrl/EllipsisLM-Android-)");
                 int status=conn.getResponseCode();
                 if (status!=200) throw new IOException("Hub HTTP "+status);
                 if (conn.getContentLengthLong()>2097152) throw new IOException("Hub response too large.");
