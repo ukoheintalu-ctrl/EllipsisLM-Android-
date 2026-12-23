@@ -3,6 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../app/src/main/assets"
 if [ ! -f index.html ]; then gzip -dc index.html.gz > index.html; fi
+# Android asset merger strips the .gz suffix; keep only the extracted HTML.
+rm -f index.html.gz
 mkdir -p vendor
 curl --fail --location --retry 2 'https://cdn.tailwindcss.com/3.4.17' -o vendor/tailwind.js
 curl --fail --location --retry 2 'https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js' -o vendor/jszip.min.js
