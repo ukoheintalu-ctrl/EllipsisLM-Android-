@@ -20,6 +20,18 @@ for(const provider of ['koboldcpp','openrouter'])for(const context of [1024,2048
     assert(out.text.length<=M.budget(s,Math.min(512,Math.floor(context*.25))));
     assert(!out.text.includes(old));assert.equal(h.length,6);runs++;
 }
+const longHistory=Array.from({length:1200},(_,i)=>({id:'msg-'+i,type:'chat',character_id:i%2?'player':'npc',content:'Turn '+i+' describes a unique discovery.'}));
+const firstIndex=M.snapshot('long',longHistory,player,state);
+assert.equal(firstIndex.entries.length,480);
+let extracted=0,originalExcerpt=M.excerpt;
+M.excerpt=function(...args){extracted++;return originalExcerpt.apply(this,args);};
+const extended=[...longHistory,{id:'new',type:'chat',character_id:'npc',content:'A new event unfolds.'}];
+const newIndex=M.snapshot('long',extended,player,state,firstIndex);
+assert.equal(newIndex.messageCount,1201);assert.equal(newIndex.entries.length,480);assert.equal(extracted,1);
+const edited=extended.slice();edited[1200]={...edited[1200],content:'An edited event unfolds.'};
+const editedIndex=M.snapshot('long',edited,player,state,newIndex);
+assert.equal(editedIndex.entries.at(-1).note,'An edited event unfolds.');assert.equal(extracted,2);
+M.excerpt=originalExcerpt;
 const meta=M.meta(components,state,h);
 assert(M.repeated(old,meta));
 assert(!M.repeated('The scanner returns a new pattern: three short pulses. A hatch opens, exposing a previously unseen console.',meta));
@@ -39,12 +51,12 @@ console.log('PASS: '+runs+' provider/context/length/style/agent configurations; 
 for(const m of html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)){if(m[1].trim())new vm.Script(m[1]);}
 console.log('PASS: all inline JavaScript parses.');
 (async()=>{
-    const disk=new Map(),folders=new Set();let calls=0;
+    const disk=new Map(),folders=new Set();let calls=0,reads=0;
     ctx.EllipsisNative={};
     ctx.AndroidFree={call:async (action,p)=>{
         if(action==='storyMemoryInit'){for(const s of p.stories)folders.add(s.id);return '';}
         if(action==='storyMemoryWrite'){folders.add(p.storyId);disk.set(M.key(p.storyId,p.narrativeId),p.data);return '';}
-        if(action==='storyMemoryRead')return disk.get(M.key(p.storyId,p.narrativeId))||'';
+        if(action==='storyMemoryRead'){reads++;return disk.get(M.key(p.storyId,p.narrativeId))||'';}
         if(action==='storyMemoryDelete'){disk.delete(M.key(p.storyId,p.narrativeId));return '';}
         if(action==='storyMemoryDeleteStory'){folders.delete(p.storyId);for(const [k,v] of disk)if(JSON.parse(v).storyId===p.storyId)disk.delete(k);return '';}
         if(action==='storyMemoryClear'){disk.clear();folders.clear();return '';}
@@ -62,7 +74,7 @@ console.log('PASS: all inline JavaScript parses.');
     M.install();
     await ctx.DBService.saveNarrative({id:'A',state:{chat_history:h}});
     const key=M.key('story-A','A');assert(disk.has(key));assert.equal(JSON.parse(disk.get(key)).messageCount,h.length);
-    M.cache.clear();await M.load({storyId:'story-A',id:'A'});assert.equal(M.cache.get(key).messageCount,h.length);
+    M.cache.clear();await M.load({storyId:'story-A',id:'A'});assert.equal(M.cache.get(key).messageCount,h.length);assert.equal(reads,1);await M.load({storyId:'story-A',id:'A'});assert.equal(reads,1);
     const prompt=M.attach({text:'',images:[]},M.meta(components,state,h));
     const reply=await ctx.ReaderFlow.completeTurn(prompt,state,new AbortController().signal,{});
     assert.equal(calls,2);assert(reply.text.includes('hatch opens'));
