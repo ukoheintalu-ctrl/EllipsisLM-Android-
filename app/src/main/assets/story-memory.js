@@ -1,21 +1,31 @@
-/* EllipsisLM 1.7: local per-narrative memory and action-first prompt construction.
+/* EllipsisLM 1.9: local per-narrative memory and action-first prompt construction.
  * Chat history remains authoritative. Disk memory is a rebuildable extractive index,
  * never an invented summary, and never shared across stories or branches. */
 const StoryMemory = {
-    cache: new Map(), writes: new Map(), owners: new Map(), stories: new Map(), warned: false,
+    cache: new Map(), writes: new Map(), owners: new Map(), stories: new Map(), warned: false, archiveCache:new Map(), identityCache:new WeakMap(), historyPage:null, pageSize:80,
     key(s,n){return JSON.stringify([String(s),String(n)]);},
     remember(k,record){this.cache.delete(k);this.cache.set(k,record);while(this.cache.size>16)this.cache.delete(this.cache.keys().next().value);},
     indexStory(story){if(!story?.id)return;const id=String(story.id);this.stories.set(id,{id,name:String(story.name||'Story'),player:this.activePlayer(story)});for(const n of story.narratives||[])if(n?.id)this.owners.set(String(n.id),id);},
     async initStories(stories){const list=(stories||[]).filter(s=>s?.id);for(const s of list)this.indexStory(s);for(let i=0;i<list.length;i+=100){try{await this.native('storyMemoryInit',{stories:list.slice(i,i+100).map(s=>({id:String(s.id),name:this.clip(s.name||'Story',180)}))});}catch(e){this.warn(e);}}},
     clean(v){return String(v??'').replace(/<think>[\s\S]*?<\/think>/gi,'').trim();},
     clip(v,n){const t=this.clean(v);if(n<=0)return '';if(t.length<=n)return t;return t.slice(0,Math.max(0,n-1))+'…';},
+    sceneTail(v,n){
+        const t=this.clean(v);if(n<=0)return '';if(t.length<=n)return t;
+        const tail=t.slice(-Math.max(1,n-2));
+        const boundary=tail.search(/[.!?][”’"')]*\s+/u);
+        if(boundary>=0&&boundary<Math.min(160,tail.length*.3)){const match=tail.slice(boundary).match(/^[.!?][”’"')]*\s+/u);if(match)return '… '+tail.slice(boundary+match[0].length).trimStart();}
+        const space=tail.indexOf(' ');return '… '+(space>=0&&space<45?tail.slice(space+1):tail);
+    },
     excerpt(v,n,query=''){
-        const t=this.clean(v);if(t.length<=n)return t;if(n<100)return this.clip(t,n);
+        const t=this.clean(v);if(t.length<=n)return t;if(n<100)return this.sceneTail(t,n);
         const sentences=t.match(/[^.!?\n]+(?:[.!?]+["”’)]*|$)/gu)||[t];
-        const q=this.words(query), scored=sentences.map((s,i)=>({s:s.trim(),i,score:[...this.words(s)].filter(w=>q.has(w)).length*2+(/\b(?:reveals?|detects?|found|discovers?|responds?|opens?|closes?|changes?|registers?|confirms?|notices?|records?|learns?|arrives?|leaves?|fails?|succeeds?|receives?|identifies?)\b/i.test(s)?3:0)}));
-        const first=this.clip(scored[0]?.s||t,Math.floor(n*.25)), last=this.clip(scored.at(-1)?.s||'',Math.floor(n*.32));
-        const middle=scored.slice(1,-1).sort((a,b)=>b.score-a.score||b.i-a.i)[0]?.s||'';
-        return this.clip([first,this.clip(middle,Math.max(0,n-first.length-last.length-8)),last].filter((s,i,a)=>s&&a.indexOf(s)===i).join(' … '),n);
+        const q=this.words(query), scored=sentences.map((sentence,i)=>({s:sentence.trim(),i,score:[...this.words(sentence)].filter(w=>q.has(w)).length*3+(/\b(?:reveals?|detects?|found|discovers?|responds?|opens?|closes?|changes?|registers?|confirms?|notices?|records?|learns?|arrives?|leaves?|fails?|succeeds?|receives?|identifies?)\b/i.test(sentence)?3:0)}));
+        const last=this.sceneTail(t,Math.floor(n*.45)),budget=Math.max(0,n-last.length-5);
+        const ranked=scored.filter(x=>x.i<scored.length-1&&x.score>0).sort((a,b)=>b.score-a.score||b.i-a.i);
+        const chosen=[];let remaining=budget;
+        for(const entry of ranked){if(remaining<20||chosen.length>=3)break;const fragment=this.clip(entry.s,remaining);chosen.push({i:entry.i,s:fragment});remaining-=fragment.length+3;}
+        const middle=chosen.sort((a,b)=>a.i-b.i).map(x=>x.s).join(' … ');
+        return this.clip([middle,last].filter((x,i,arr)=>x&&arr.indexOf(x)===i).join(' … '),n);
     },
     words(t){return new Set((this.clean(t).toLowerCase().match(/[\p{L}\p{N}]{4,}/gu)||[]).filter(w=>!['that','this','with','from','your','their','they','have','been','were','what','when','then','into','there','would','could','should','which','about','before','after'].includes(w)));},
     hash(t){let h=2166136261;for(let i=0;i<t.length;i++){h^=t.charCodeAt(i);h=Math.imul(h,16777619);}return (h>>>0).toString(16);},
@@ -23,14 +33,16 @@ const StoryMemory = {
         // No hidden examples, private DMs or other characters' exclusive knowledge.
         return (history||[]).filter(m=>m&&!m.isHidden&&m.type==='chat'&&this.clean(m.content)&&(!m.exclusive_to_char_id||m.exclusive_to_char_id===actor));
     },
-    identity(m){return this.hash(JSON.stringify([m.id||m.timestamp||'',m.character_id||'',this.clean(m.content)]));},
+    identity(m){const content=String(m.content??''),id=m.id||m.timestamp||'',char=m.character_id||'',old=this.identityCache.get(m);
+        if(old&&old.content===content&&old.id===id&&old.char===char)return old.key;
+        const key=this.hash(JSON.stringify([id,char,this.clean(content)]));this.identityCache.set(m,{content,id,char,key});return key;},
     fingerprint(messages){return this.hash(messages.map(m=>this.identity(m)).join('|'));},
     isPlayer(m,player){return !!m&&(m.character_id==='user'||m.character_id===player?.id||m.is_user===true||(!m.character_id&&m.sender_name===player?.name));},
     snapshot(id,history,player,extras={},previous=null){
         const messages=this.messages(history), keys=messages.map(m=>this.identity(m));
         // Build only the retained index entries, reusing unchanged extracts. The complete
         // transcript remains authoritative; edits invalidate the affected entry and its successor.
-        const old=previous?.playerId===(player?.id||null)?new Map(previous.entries.map(e=>[e.index,e])):new Map();
+        const old=previous?.revision===2&&previous.playerId===(player?.id||null)?new Map(previous.entries.map(e=>[e.index,e])):new Map();
         const indexes=messages.length>480?[...Array(60).keys(),...Array.from({length:420},(_,i)=>messages.length-420+i)]:[...messages.keys()];
         const entries=indexes.map(i=>{
             const m=messages[i],key=keys[i],priorKey=keys[i-1]||'',cached=old.get(i);
@@ -38,7 +50,7 @@ const StoryMemory = {
             const isPlayer=this.isPlayer(m,player);
             return {key,priorKey,index:i,player:isPlayer,speaker:this.clip(m.sender_name||m.character_id||'Narrator',80),note:isPlayer?this.clip(m.content,600):this.excerpt(m.content,560,this.clean(messages[i-1]?.content))};
         });
-        return {schema:1,storyId:String(extras.storyId||extras.id||''),narrativeId:id,playerId:player?.id||null,fingerprint:this.hash(keys.join('|')),messageCount:messages.length,updatedAt:new Date().toISOString(),entries,
+        return {schema:1,revision:2,storyId:String(extras.storyId||extras.id||''),narrativeId:id,playerId:player?.id||null,fingerprint:this.hash(keys.join('|')),messageCount:messages.length,updatedAt:new Date().toISOString(),entries,
             timeline:(extras.narrative_timeline||[]).slice(-20).map(x=>this.clip(x,240)),
             relationships:(extras.relationship_matrix||[]).slice(-12).map(x=>this.clip(x,240)),
             location:extras.worldMap?.currentLocation||null};
@@ -86,12 +98,66 @@ const StoryMemory = {
         const saved=this.cache.get(this.key(meta.storyId,meta.id)), publicHistory=this.messages(meta.history);
         // Rebuild if edited, deleted, regenerated, imported, or branched. Never use
         // future turns or untrusted stale state from another story.
-        if(saved?.playerId===(meta.player?.id||null)){
+        if(saved?.revision===2&&saved.playerId===(meta.player?.id||null)){
             if(saved.fingerprint===this.fingerprint(publicHistory)&&saved.messageCount===publicHistory.length)return saved;
             if(saved.messageCount===publicHistory.length-1&&this.isPlayer(publicHistory.at(-1),meta.player)&&saved.fingerprint===this.fingerprint(publicHistory.slice(0,-1)))return saved;
         }
         return this.snapshot(meta.id,meta.history,meta.player,{...meta.state,storyId:meta.storyId},saved);
     },
+    archiveIndex(meta){
+        if(meta.archive)return meta.archive;
+        const history=this.messages(meta.history),keys=history.map(m=>this.identity(m));
+        const key=this.key(meta.storyId,meta.id),old=this.archiveCache.get(key);
+        const append=!!old&&keys.length>=old.keys.length&&old.keys.every((k,i)=>keys[i]===k);
+        const entries=append?old.entries.slice():[],postings=append?old.postings:new Map();
+        const from=append?old.entries.length:0;
+        for(let i=from;i<history.length;i++){
+            const msg=history[i],cached=old?.keys[i]===keys[i]?old.entries[i]:null;
+            // Keep a compact lexical index; raw text remains in the saved chat, not duplicated.
+            const words=cached?.terms||[...this.words(msg.content)];
+            const terms=words.length>180?[...words.slice(0,90),...words.slice(-90)]:words;
+            entries.push({key:keys[i],terms});
+            for(const word of terms){let list=postings.get(word);if(!list)postings.set(word,list=[]);list.push(i);}
+        }
+        // Copy-on-edit/truncate; append reuses the active index, not the transcript.
+        const index={keys,entries,postings,history};meta.archive=index;
+        this.archiveCache.delete(key);this.archiveCache.set(key,{keys,entries,postings});
+        while(this.archiveCache.size>2)this.archiveCache.delete(this.archiveCache.keys().next().value);
+        return index;
+    },
+    searchArchive(meta,query,excluded){
+        const index=this.archiveIndex(meta),scores=new Map();
+        for(const word of query){for(const i of index.postings.get(word)||[]){
+            if(i>=index.history.length-12||excluded.has(index.keys[i]))continue;
+            scores.set(i,(scores.get(i)||0)+1+Math.log(1+index.history.length/(index.postings.get(word)?.length||1)));
+        }}
+        return [...scores].sort((a,b)=>b[1]-a[1]||b[0]-a[0]).slice(0,8).map(([i,score])=>({key:index.keys[i],index:i,player:this.isPlayer(index.history[i],meta.player),note:this.excerpt(index.history[i].content,300,[...query].join(' ')),score}));
+    },
+    page(state){
+        const total=(state?.chat_history||[]).length,key=this.key(state?.id||'',state?.narrativeId||'');
+        const latest=Math.max(0,total-this.pageSize);
+        let cursor=this.historyPage;
+        if(!cursor||cursor.key!==key||cursor.total!==total){cursor={key,total,start:latest,end:total};this.historyPage=cursor;}
+        return {start:cursor.start,end:cursor.end,total,latest:cursor.end===total};
+    },
+    movePage(direction){
+        const state=StateManager.getState(),page=this.page(state);if(!state)return;
+        let start,end;
+        if(direction===0){start=Math.max(0,page.total-this.pageSize);end=page.total;}
+        else if(direction<0){end=page.start;start=Math.max(0,end-this.pageSize);if(!end)return;}
+        else {start=page.end;end=Math.min(page.total,start+this.pageSize);if(start>=end)return;}
+        this.historyPage={key:this.key(state.id||'',state.narrativeId||''),total:page.total,start,end};UIManager.renderChat();
+    },
+    pageControl(page,where){
+        const button=(label,dir)=>'<button type="button" class="rounded-md px-3 py-2 text-sm bg-gray-700 hover:bg-gray-600 text-white" onclick="StoryMemory.movePage('+dir+')">'+label+'</button>';
+        if(where==='top'&&page.start>0)return '<div class="flex flex-wrap justify-center gap-2 my-3">'+button('Read earlier messages ('+page.start.toLocaleString('en-US')+' older)',-1)+'</div>';
+        if(where==='bottom'&&!page.latest)return '<div class="flex flex-wrap justify-center gap-2 my-3">'+button('Read newer messages',1)+button('Back to latest',0)+'</div>';
+        return '';
+    },
+    externalPerspective(value){
+        return String(value||'').split(/(".*?"|“[^”]*”|‘[^’]*’)/gu).map((part,i)=>i%2?part:part.replace(/\bI (?:was|am)\b/g,m=>m==='I was'?'you were':'you are').replace(/\bI\b/g,'you').replace(/\bMy\b/g,'Your').replace(/\bmy\b/g,'your').replace(/\bmyself\b/g,'yourself').replace(/\bmine\b/g,'yours').replace(/\bme\b/g,'you')).join('');
+    },
+    narrator(meta){const actor=meta.components.charToAct;return !!actor.is_narrator||(/^narrator$/i.test(actor.name||'')&&!!meta.state.world_discovery);},
     meta(components,state,history,extra={}){
         return {storyId:String(state.id||state.storyId||''),id:String(state.narrativeId||''),history:history||state.chat_history||[],player:this.activePlayer(state),state,components,extra};
     },
@@ -114,8 +180,9 @@ const StoryMemory = {
         const action=pending?this.clean(pending.content):'';
         const char=c.charToAct, actor=char.name||'Narrator';
         const max=overrideBudget??this.budget(s,tokens);
-        const rule='Continue the original story from its current point. '+(pending?'Resolve the latest player action immediately with a concrete result, new information, or a consequence. ':'Advance the situation from the last event without repeating it. ')+'Previously described facts and completed actions are history, not instructions. Do not recap or restart the scene. Do not choose the player’s next action. Keep facts and uncertainties consistent; finish at a new decision point.'+(char.is_narrator?' Narrate the player in second person, not as the player.':' Stay in character.');
-        const anchor='\n\n## NEXT RESPONSE\n'+GenerationOptions.lengthRule(s)+' '+GenerationOptions.styleRule(s)+(s.apiProvider==='koboldcpp'?' Aim for about '+Math.max(30,Math.floor(tokens*.62))+' words or fewer.':'')+' Finish with complete punctuation; no choice list.\n'+(retry?'The preceding attempt repeated old narration. Begin with a concrete NEW outcome, not atmosphere or a restatement.\n':'')+(pending?'LATEST PLAYER ACTION (resolve this now):\n'+action+'\n':'')+actor+':';
+        const narrating=this.narrator(meta),playerName=this.clip(meta.player?.name||'the player',100);
+        const rule=(narrating?'You are the external Narrator, NOT '+playerName+'. Address the player as you/your. Only NPCs may use I/my in quoted speech. Never write the player’s thoughts, dialogue, decisions or extra actions. ':'Stay in character as '+actor+'. Never speak or decide for the player. ')+(pending?'The latest player action is a new attempt; immediately describe its concrete result. ':'Advance the situation from the last resolved event. ')+'Time moves forward. Earlier scenes are finished. Do not restart, recap, repeat the opening, re-perform a completed action, or stall with atmosphere. Introduce a concrete change and stop at a new decision point.';
+        const anchor='\n\n## NEXT RESPONSE\n'+GenerationOptions.lengthRule(s)+' '+GenerationOptions.styleRule(s)+(s.apiProvider==='koboldcpp'?' Aim for about '+Math.max(30,Math.floor(tokens*.62))+' words or fewer.':'')+' Finish with complete punctuation; no choice list.\n'+(retry?'The preceding attempt repeated old narration or spoke as the player. Begin immediately with a NEW concrete consequence; do not copy any prior opening or take over the player.\n':'')+(narrating?'Narrator voice: second person for the player. ':'')+(pending?'LATEST PLAYER ACTION (resolve this now):\n'+action+'\nDo not repeat this action; narrate what happens because of it.\n':'')+actor+':';
         const base='## ROLE\n'+rule+'\n';
         if(base.length+anchor.length>max-40)throw Error('The latest action is too long for the configured model context. Shorten it or increase KoboldCPP context size.');
         const sections={system:base,cast:'',context:'',lore:'',memory:'',history:'',anchor};
@@ -133,30 +200,32 @@ const StoryMemory = {
         add('system','STORY INSTRUCTIONS',c.system_prompt,part(.13));
         add('cast','ACTING CHARACTER',actor+'\n'+(s.evolved_characters?.[char.id]||char.description||''),part(.10));
         add('system','DIRECTOR / EVENT', [meta.extra?.directive,c.customInstruction,c.event_master_prompt,meta.extra?.objective,meta.extra?.thoughts].filter(Boolean).join('\n'),part(.10));
-        add('history','LAST RESOLVED SCENE',priorAI?.content,Math.min(part(.24),1600),true);
-        const rec=this.record(meta), pendingKey=pending?this.identity(pending):null, priorKey=priorAI?this.identity(priorAI):null, prior=rec.entries.filter(e=>e.key!==pendingKey&&e.key!==priorKey);
-        const q=this.words(action+' '+this.clip(priorAI?.content,800));
+        add('history','LAST RESOLVED SCENE (PAST; continue AFTER this)',(narrating?this.externalPerspective(this.sceneTail(priorAI?.content,Math.min(part(.32),retry?750:1700))):this.sceneTail(priorAI?.content,Math.min(part(.32),retry?750:1700))),Math.min(part(.32),1700));
+        const rec=meta.renderRecord||(meta.renderRecord=this.record(meta)), pendingKey=pending?this.identity(pending):null, priorKey=priorAI?this.identity(priorAI):null, prior=rec.entries.filter(e=>e.key!==pendingKey&&e.key!==priorKey);
+        const q=this.words(action+' '+this.sceneTail(priorAI?.content,800));
+        const actionWords=this.words(action),recall=actionWords.size?actionWords:q;
         const recent=prior.slice(-10);
         // The native index retains a compact working set. Older uncached messages
         // remain available in the canonical transcript and can still be retrieved.
         const seen=new Set(prior.map(e=>e.key));
-        const archived=rec.messageCount>rec.entries.length?this.messages(meta.history).map((m,index)=>({m,index,key:this.identity(m)})).filter(e=>!seen.has(e.key)&&e.m!==pending&&e.m!==priorAI&&e.index<Math.max(0,history.length-12)).map(e=>({...e,score:[...this.words(this.clip(e.m.content,1600))].filter(w=>q.has(w)).length})).filter(e=>e.score>1).sort((a,b)=>b.score-a.score).slice(0,6).map(e=>({key:e.key,index:e.index,player:this.isPlayer(e.m,meta.player),note:this.excerpt(e.m.content,240,action)})):[];
-        const distant=[...prior.slice(0,-10),...archived].map(e=>({e,score:[...this.words(e.note)].filter(w=>q.has(w)).length})).filter(x=>x.score>0).sort((a,b)=>b.score-a.score||b.e.index-a.e.index).slice(0,6).map(x=>x.e);
+        if(pendingKey)seen.add(pendingKey);if(priorKey)seen.add(priorKey);
+        const archived=rec.messageCount>rec.entries.length?this.searchArchive(meta,recall,seen):[];
+        const distant=[...prior.slice(0,-10),...archived].map(e=>({e,score:[...this.words(e.note)].filter(w=>recall.has(w)).length+(e.score||0)})).filter(x=>x.score>0).sort((a,b)=>b.score-a.score||b.e.index-a.e.index).slice(0,6).map(x=>x.e);
         const selected=[...new Map([...distant,...recent].map(e=>[e.key,e])).values()].sort((a,b)=>a.index-b.index);
         // A pending action is never recorded as a completed one. Older outcomes
         // are extractive notes (not fabricated facts or instructions).
-        const lines=selected.map(e=> (e.player?'Earlier player action: ':'Earlier recorded outcome: ')+this.clip(e.note,e.player?200:250));
+        const lines=selected.map(e=> (e.player?'Earlier player action: ':'Earlier recorded outcome: ')+this.clip(narrating&&!e.player?this.externalPerspective(e.note):e.note,e.player?200:250));
         const memoBudget=part(.25), chosen=new Map();let size=0;
         const pick=(e,limit)=>{const i=selected.indexOf(e);if(i<0||chosen.has(i))return;const line=lines[i];if(size+line.length+1>limit)return;chosen.set(i,line);size+=line.length+1;};
         // Give older relevant events a reserved share, then fill the balance with recent turns.
-        for(const e of distant)pick(e,Math.floor(memoBudget*.35));
+        for(const e of distant)pick(e,Math.floor(memoBudget*.48));
         for(const e of [...recent].reverse())pick(e,memoBudget);
         for(const e of [...selected].reverse())pick(e,memoBudget);
         add('memory','STORY MEMORY (chronological records)',[...chosen].sort((a,b)=>a[0]-b[0]).map(x=>x[1]).join('\n'),memoBudget);
         const timeline=(s.narrative_timeline||[]).slice(-8).join('\n'), rel=(s.relationship_matrix||[]).slice(-6).join('\n');
         const journal=typeof MobileAgents!=='undefined'?MobileAgents.journalContext(s):'';
         add('context','SCENE / STATS / JOURNAL', [c.location_context,c.stats_context,journal,timeline,rel].filter(Boolean).join('\n'),part(.15));
-        const triggered=(s.dynamic_entries||[]).filter(e=>e&&String(e.triggers||'').split(',').some(t=>t.trim()&&(action+' '+this.clip(priorAI?.content,800)).toLowerCase().includes(t.trim().toLowerCase()))).map(e=>({title:e.title,content:e.content_fields?.[e.current_index||0]||e.content}));
+        const triggered=(s.dynamic_entries||[]).filter(e=>e&&String(e.triggers||'').split(',').some(t=>t.trim()&&(action+' '+this.sceneTail(priorAI?.content,800)).toLowerCase().includes(t.trim().toLowerCase()))).map(e=>({title:e.title,content:e.content_fields?.[e.current_index||0]||e.content}));
         const dynamic=(meta.history||[]).filter(m=>m?.type==='lore_reveal'&&!m.isHidden&&(!m.exclusive_to_char_id||m.exclusive_to_char_id===char.id)).slice(-8).map(m=>({title:'Revealed lore',content:m.content}));
         const lore=[...(s.static_entries||[]),...triggered,...dynamic].filter(e=>e?.content).map((e,i)=>({e,i,score:[...this.words(e.title+' '+this.clip(e.content,1800))].filter(w=>q.has(w)).length+(dynamic.includes(e)||triggered.includes(e)?6:0)})).sort((a,b)=>b.score-a.score||a.i-b.i);
         // Lore consumes only the remaining space; never the pending player action.
@@ -170,24 +239,40 @@ const StoryMemory = {
         return {text,sections,pruned:Math.max(0,history.length-selected.length-2)};
     },
     grams(t){const w=this.clean(t).toLowerCase().match(/[\p{L}\p{N}]+/gu)||[];let set=new Set();for(let i=0;i+4<w.length;i++)set.add(w.slice(i,i+5).join(' '));return set;},
+    normalizedWords(t){return this.clean(t).toLowerCase().match(/[\p{L}\p{N}]+/gu)||[];},
     repeated(text,meta){
-        const candidate=this.grams(text);if(candidate.size<20)return false;
-        const prior=this.messages(meta.history,meta.components.charToAct.id).filter(m=>!this.isPlayer(m,meta.player)).slice(-4);
+        const words=this.normalizedWords(text);if(words.length<8)return false;
+        const ai=this.messages(meta.history,meta.components.charToAct.id).filter(m=>!this.isPlayer(m,meta.player));const prior=[...new Set([ai[0],...ai.slice(-8)].filter(Boolean))];
+        const lead=words.slice(0,Math.min(12,words.length)).join(' ');
+        const opening=words.slice(0,8).join(' ');
+        if(prior.some(m=>{const prev=this.normalizedWords(m.content);return prev.slice(0,8).join(' ')===opening||prev.slice(0,Math.min(60,prev.length)).join(' ').includes(lead);}))return true;
+        const candidate=this.grams(text);if(candidate.size<12)return false;
         const old=new Set(prior.flatMap(m=>[...this.grams(m.content)]));
         const overlap=[...candidate].filter(x=>old.has(x)).length/candidate.size;
-        return overlap>=.37;
+        return overlap>=.32;
     },
+    wrongVoice(text,meta){
+        if(!this.narrator(meta))return false;
+        let t=this.clean(text).replace(/"[^"]*"|“[^”]*”|‘[^’]*’/gu,' ').replace(/\[STATE:[^\]]*\]/gi,' ');
+        if(meta.state.responseStyle==='roleplay'){
+            const actions=[...t.matchAll(/(?<!\*)\*([^*]+)\*(?!\*)/gu)].map(m=>m[1]);if(actions.length)t=actions.join('\n');
+            else return /(?:^|\n)\s*(?:I,|My (?:body|hull|systems|sensors)|I (?:initiated|adjusted|performed|felt|began|decided|muttered))\b/iu.test(t);
+        }
+        const firstPerson=(t.match(/\b(?:I|I’m|I'm|my|mine|myself|we|our)\b/giu)||[]).length;
+        return firstPerson>=2||/(?:^|\n)\s*(?:I|My|We|Our)\b/u.test(t);
+    },
+    invalidTurn(text,meta){return this.repeated(text,meta)?'repeated the opening or earlier narration':this.wrongVoice(text,meta)?'narrated as the player instead of the narrator':'';},
     install(){
         const getStories=DBService.getAllStories;
         DBService.getAllStories=async function(){const list=await getStories.call(this);const unregistered=(list||[]).filter(s=>!StoryMemory.stories.has(String(s.id)));for(const s of list||[])StoryMemory.indexStory(s);StoryMemory.initStories(unregistered).catch(e=>StoryMemory.warn(e));return list;};
         const saveStory=DBService.saveStory;
         DBService.saveStory=async function(story){const ok=await saveStory.call(this,story);if(ok&&story?.id){const known=StoryMemory.stories.has(String(story.id));StoryMemory.indexStory(story);if(!known)await StoryMemory.initStories([story]);}return ok;};
         const deleteStory=DBService.deleteStory;
-        DBService.deleteStory=async function(id){const ok=await deleteStory.call(this,id);if(ok){const storyId=String(id);await Promise.all([...StoryMemory.writes.values()]);for(const [k,v] of StoryMemory.cache)if(v.storyId===storyId)StoryMemory.cache.delete(k);for(const [n,owner] of StoryMemory.owners)if(owner===storyId)StoryMemory.owners.delete(n);StoryMemory.stories.delete(storyId);try{await StoryMemory.native('storyMemoryDeleteStory',{storyId});}catch(e){StoryMemory.warn(e);}}return ok;};
+        DBService.deleteStory=async function(id){const ok=await deleteStory.call(this,id);if(ok){const storyId=String(id);await Promise.all([...StoryMemory.writes.values()]);for(const [k,v] of StoryMemory.cache)if(v.storyId===storyId)StoryMemory.cache.delete(k);for(const [n,owner] of StoryMemory.owners)if(owner===storyId)StoryMemory.owners.delete(n);StoryMemory.stories.delete(storyId);for(const k of StoryMemory.archiveCache.keys())if(JSON.parse(k)[0]===storyId)StoryMemory.archiveCache.delete(k);try{await StoryMemory.native('storyMemoryDeleteStory',{storyId});}catch(e){StoryMemory.warn(e);}}return ok;};
         const db=DBService.saveNarrative;
         DBService.saveNarrative=async function(n){const ok=await db.call(this,n);if(ok)await StoryMemory.persist(n);return ok;};
         const remove=DBService.deleteNarrative;
-        DBService.deleteNarrative=async function(id){const ok=await remove.call(this,id);if(ok){const storyId=StoryMemory.owners.get(String(id));const key=StoryMemory.key(storyId,id);StoryMemory.cache.delete(key);try{await (StoryMemory.writes.get(key)||Promise.resolve());await StoryMemory.native('storyMemoryDelete',{storyId:storyId||'',narrativeId:String(id)});StoryMemory.owners.delete(String(id));}catch(e){StoryMemory.warn(e);}}return ok;};
+        DBService.deleteNarrative=async function(id){const ok=await remove.call(this,id);if(ok){const storyId=StoryMemory.owners.get(String(id));const key=StoryMemory.key(storyId,id);StoryMemory.cache.delete(key);StoryMemory.archiveCache.delete(key);try{await (StoryMemory.writes.get(key)||Promise.resolve());await StoryMemory.native('storyMemoryDelete',{storyId:storyId||'',narrativeId:String(id)});StoryMemory.owners.delete(String(id));}catch(e){StoryMemory.warn(e);}}return ok;};
         const guide=ReaderFlow.guidance;
         ReaderFlow.guidance=function(prompt,state,tokens){
             if(!prompt?.storyMemory)return guide.call(this,prompt,state,tokens);
@@ -218,24 +303,24 @@ const StoryMemory = {
             }
             if(signal?.aborted)throw new DOMException('Aborted','AbortError');
             let result=await turn.call(this,prompt,state,signal,options);
-            if(StoryMemory.repeated(result?.text,meta)){
+            if(StoryMemory.invalidTurn(result?.text,meta)){
                 meta.retry=true;
                 result=await turn.call(this,prompt,state,signal,{...options,onToken:null});
-                if(StoryMemory.repeated(result?.text,meta))throw Error('The model repeated the previous scene twice. Your action is still saved; retry with a shorter reply or another model.');
+                if(StoryMemory.invalidTurn(result?.text,meta))throw Error('The model did not advance the scene after one retry. Your action is still saved; use Continue or retry with a shorter reply or a stronger model.');
             }
             return result;
         };
         // Loading a narrative can restore memory immediately without waiting for
         // the next generation; DB remains the source of truth if the file is absent.
         const clear=DBService.clearStore;
-        DBService.clearStore=async function(store){const ok=await clear.call(this,store);if(ok&&store==='narratives'){await Promise.all([...StoryMemory.writes.values()]);StoryMemory.cache.clear();StoryMemory.owners.clear();StoryMemory.stories.clear();try{await StoryMemory.native('storyMemoryClear',{});}catch(e){StoryMemory.warn(e);}}return ok;};
+        DBService.clearStore=async function(store){const ok=await clear.call(this,store);if(ok&&store==='narratives'){await Promise.all([...StoryMemory.writes.values()]);StoryMemory.cache.clear();StoryMemory.archiveCache.clear();StoryMemory.historyPage=null;StoryMemory.owners.clear();StoryMemory.stories.clear();try{await StoryMemory.native('storyMemoryClear',{});}catch(e){StoryMemory.warn(e);}}return ok;};
         const choices=ReaderFlow.choicePrompt;
         ReaderFlow.choicePrompt=function(state,last){
             const original=choices.call(this,state,last), player=StoryMemory.activePlayer(state);
             const recent=StoryMemory.messages(state.chat_history).filter(m=>StoryMemory.isPlayer(m,player)).slice(-4).map(m=>StoryMemory.clip(m.content,220));
             const max=state.apiProvider==='koboldcpp'?Math.max(350,Math.min(3500,StoryMemory.budget(state,192)-720)):3500;
-            const instruction='\nOffer four distinct next actions. Do not repeat already selected actions: '+StoryMemory.clip(recent.join(' | '),Math.floor(max*.16))+'\nFour choices:';
-            const latest='\nLatest scene (use this):\n'+StoryMemory.clip(last?.content||'',Math.floor(max*.40));
+            const instruction='\nOutput ONLY four numbered short actions or spoken lines (6–14 words each). No labels, Markdown, explanations, intent, or outcomes. Do not repeat completed actions: '+StoryMemory.clip(recent.join(' | '),Math.floor(max*.14))+'\nFour actions:';
+            const latest='\nLatest scene ending (use this, not the opening):\n'+StoryMemory.sceneTail(last?.content||'',Math.floor(max*.44));
             const head=StoryMemory.clip(original,Math.max(100,max-latest.length-instruction.length));
             return head+latest+instruction;
         };
