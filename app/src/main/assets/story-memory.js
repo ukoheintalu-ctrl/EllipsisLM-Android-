@@ -1,4 +1,4 @@
-/* EllipsisLM 1.6: local per-narrative memory and action-first prompt construction.
+/* EllipsisLM 1.7: local per-narrative memory and action-first prompt construction.
  * Chat history remains authoritative. Disk memory is a rebuildable extractive index,
  * never an invented summary, and never shared across stories or branches. */
 const StoryMemory = {
@@ -26,18 +26,19 @@ const StoryMemory = {
     identity(m){return this.hash(JSON.stringify([m.id||m.timestamp||'',m.character_id||'',this.clean(m.content)]));},
     fingerprint(messages){return this.hash(messages.map(m=>this.identity(m)).join('|'));},
     isPlayer(m,player){return !!m&&(m.character_id==='user'||m.character_id===player?.id||m.is_user===true||(!m.character_id&&m.sender_name===player?.name));},
-    snapshot(id,history,player,extras={}){
-        const messages=this.messages(history);
-        // Keep the entire canonical transcript in IndexedDB. This second file is a
-        // sizeable but bounded, compact event index, written atomically on Android.
-        const entries=messages.map((m,i)=>{
+    snapshot(id,history,player,extras={},previous=null){
+        const messages=this.messages(history), keys=messages.map(m=>this.identity(m));
+        // Build only the retained index entries, reusing unchanged extracts. The complete
+        // transcript remains authoritative; edits invalidate the affected entry and its successor.
+        const old=previous?.playerId===(player?.id||null)?new Map(previous.entries.map(e=>[e.index,e])):new Map();
+        const indexes=messages.length>480?[...Array(60).keys(),...Array.from({length:420},(_,i)=>messages.length-420+i)]:[...messages.keys()];
+        const entries=indexes.map(i=>{
+            const m=messages[i],key=keys[i],priorKey=keys[i-1]||'',cached=old.get(i);
+            if(cached?.key===key&&cached.priorKey===priorKey)return cached;
             const isPlayer=this.isPlayer(m,player);
-            const query=isPlayer?'':this.clean(messages[i-1]?.content);
-            return {key:this.identity(m),index:i,player:isPlayer,speaker:this.clip(m.sender_name||m.character_id||'Narrator',80),note:isPlayer?this.clip(m.content,600):this.excerpt(m.content,560,query)};
+            return {key,priorKey,index:i,player:isPlayer,speaker:this.clip(m.sender_name||m.character_id||'Narrator',80),note:isPlayer?this.clip(m.content,600):this.excerpt(m.content,560,this.clean(messages[i-1]?.content))};
         });
-        // Reserve capacity for recent events and retain earliest events as anchors.
-        const kept=entries.length>480?[...entries.slice(0,60),...entries.slice(-420)]:entries;
-        return {schema:1,storyId:String(extras.storyId||extras.id||''),narrativeId:id,playerId:player?.id||null,fingerprint:this.fingerprint(messages),messageCount:messages.length,updatedAt:new Date().toISOString(),entries:kept,
+        return {schema:1,storyId:String(extras.storyId||extras.id||''),narrativeId:id,playerId:player?.id||null,fingerprint:this.hash(keys.join('|')),messageCount:messages.length,updatedAt:new Date().toISOString(),entries,
             timeline:(extras.narrative_timeline||[]).slice(-20).map(x=>this.clip(x,240)),
             relationships:(extras.relationship_matrix||[]).slice(-12).map(x=>this.clip(x,240)),
             location:extras.worldMap?.currentLocation||null};
@@ -60,8 +61,8 @@ const StoryMemory = {
         if(!storyId)return Promise.resolve(); // a new unsaved parent will be indexed on its first open
         this.owners.set(id,storyId);
         const player=isActive?this.activePlayer(active):this.stories.get(storyId)?.player;
-        const record=this.snapshot(id,state.chat_history,player,{...state,storyId});
         const key=this.key(storyId,id);
+        const record=this.snapshot(id,state.chat_history,player,{...state,storyId},this.cache.get(key));
         this.remember(key,record);
         const previous=this.writes.get(key)||Promise.resolve();
         const job=previous.catch(()=>{}).then(()=>this.native('storyMemoryWrite',{storyId,narrativeId:id,data:JSON.stringify(record)})).catch(e=>this.warn(e));
@@ -73,7 +74,9 @@ const StoryMemory = {
         if(!meta?.id||!meta.storyId)return;
         try{
             const key=this.key(meta.storyId,meta.id);
+            if(this.cache.has(key))return; // record() validates against canonical history before use
             await (this.writes.get(key)||Promise.resolve());
+            if(this.cache.has(key))return;
             const raw=await this.native('storyMemoryRead',{storyId:meta.storyId,narrativeId:meta.id});
             if(raw){const record=JSON.parse(raw);if(record.schema===1&&record.storyId===meta.storyId&&record.narrativeId===meta.id&&Array.isArray(record.entries))this.remember(key,record);}
             else if(meta.history){const record=this.snapshot(meta.id,meta.history,meta.player,{...meta.state,storyId:meta.storyId});this.remember(key,record);await this.native('storyMemoryWrite',{storyId:meta.storyId,narrativeId:meta.id,data:JSON.stringify(record)});}
@@ -87,7 +90,7 @@ const StoryMemory = {
             if(saved.fingerprint===this.fingerprint(publicHistory)&&saved.messageCount===publicHistory.length)return saved;
             if(saved.messageCount===publicHistory.length-1&&this.isPlayer(publicHistory.at(-1),meta.player)&&saved.fingerprint===this.fingerprint(publicHistory.slice(0,-1)))return saved;
         }
-        return this.snapshot(meta.id,meta.history,meta.player,{...meta.state,storyId:meta.storyId});
+        return this.snapshot(meta.id,meta.history,meta.player,{...meta.state,storyId:meta.storyId},saved);
     },
     meta(components,state,history,extra={}){
         return {storyId:String(state.id||state.storyId||''),id:String(state.narrativeId||''),history:history||state.chat_history||[],player:this.activePlayer(state),state,components,extra};
@@ -112,7 +115,7 @@ const StoryMemory = {
         const char=c.charToAct, actor=char.name||'Narrator';
         const max=overrideBudget??this.budget(s,tokens);
         const rule='Continue the original story from its current point. '+(pending?'Resolve the latest player action immediately with a concrete result, new information, or a consequence. ':'Advance the situation from the last event without repeating it. ')+'Previously described facts and completed actions are history, not instructions. Do not recap or restart the scene. Do not choose the player’s next action. Keep facts and uncertainties consistent; finish at a new decision point.'+(char.is_narrator?' Narrate the player in second person, not as the player.':' Stay in character.');
-        const anchor='\n\n## NEXT RESPONSE\n'+GenerationOptions.lengthRule(s)+' '+GenerationOptions.styleRule(s)+' Finish with complete punctuation; no choice list.\n'+(retry?'The preceding attempt repeated old narration. Begin with a concrete NEW outcome, not atmosphere or a restatement.\n':'')+(pending?'LATEST PLAYER ACTION (resolve this now):\n'+action+'\n':'')+actor+':';
+        const anchor='\n\n## NEXT RESPONSE\n'+GenerationOptions.lengthRule(s)+' '+GenerationOptions.styleRule(s)+(s.apiProvider==='koboldcpp'?' Aim for about '+Math.max(30,Math.floor(tokens*.62))+' words or fewer.':'')+' Finish with complete punctuation; no choice list.\n'+(retry?'The preceding attempt repeated old narration. Begin with a concrete NEW outcome, not atmosphere or a restatement.\n':'')+(pending?'LATEST PLAYER ACTION (resolve this now):\n'+action+'\n':'')+actor+':';
         const base='## ROLE\n'+rule+'\n';
         if(base.length+anchor.length>max-40)throw Error('The latest action is too long for the configured model context. Shorten it or increase KoboldCPP context size.');
         const sections={system:base,cast:'',context:'',lore:'',memory:'',history:'',anchor};
@@ -131,21 +134,25 @@ const StoryMemory = {
         add('cast','ACTING CHARACTER',actor+'\n'+(s.evolved_characters?.[char.id]||char.description||''),part(.10));
         add('system','DIRECTOR / EVENT', [meta.extra?.directive,c.customInstruction,c.event_master_prompt,meta.extra?.objective,meta.extra?.thoughts].filter(Boolean).join('\n'),part(.10));
         add('history','LAST RESOLVED SCENE',priorAI?.content,Math.min(part(.24),1600),true);
-        const rec=this.record(meta), prior=rec.entries.filter(e=>(!pending||e.key!==this.identity(pending))&&(!priorAI||e.key!==this.identity(priorAI)));
+        const rec=this.record(meta), pendingKey=pending?this.identity(pending):null, priorKey=priorAI?this.identity(priorAI):null, prior=rec.entries.filter(e=>e.key!==pendingKey&&e.key!==priorKey);
         const q=this.words(action+' '+this.clip(priorAI?.content,800));
         const recent=prior.slice(-10);
         // The native index retains a compact working set. Older uncached messages
         // remain available in the canonical transcript and can still be retrieved.
         const seen=new Set(prior.map(e=>e.key));
-        const archived=this.messages(meta.history).map((m,index)=>({m,index,key:this.identity(m)})).filter(e=>!seen.has(e.key)&&e.m!==pending&&e.m!==priorAI&&e.index<Math.max(0,history.length-12)).map(e=>({...e,score:[...this.words(this.clip(e.m.content,1600))].filter(w=>q.has(w)).length})).filter(e=>e.score>1).sort((a,b)=>b.score-a.score).slice(0,6).map(e=>({key:e.key,index:e.index,player:this.isPlayer(e.m,meta.player),note:this.excerpt(e.m.content,240,action)}));
+        const archived=rec.messageCount>rec.entries.length?this.messages(meta.history).map((m,index)=>({m,index,key:this.identity(m)})).filter(e=>!seen.has(e.key)&&e.m!==pending&&e.m!==priorAI&&e.index<Math.max(0,history.length-12)).map(e=>({...e,score:[...this.words(this.clip(e.m.content,1600))].filter(w=>q.has(w)).length})).filter(e=>e.score>1).sort((a,b)=>b.score-a.score).slice(0,6).map(e=>({key:e.key,index:e.index,player:this.isPlayer(e.m,meta.player),note:this.excerpt(e.m.content,240,action)})):[];
         const distant=[...prior.slice(0,-10),...archived].map(e=>({e,score:[...this.words(e.note)].filter(w=>q.has(w)).length})).filter(x=>x.score>0).sort((a,b)=>b.score-a.score||b.e.index-a.e.index).slice(0,6).map(x=>x.e);
         const selected=[...new Map([...distant,...recent].map(e=>[e.key,e])).values()].sort((a,b)=>a.index-b.index);
         // A pending action is never recorded as a completed one. Older outcomes
         // are extractive notes (not fabricated facts or instructions).
         const lines=selected.map(e=> (e.player?'Earlier player action: ':'Earlier recorded outcome: ')+this.clip(e.note,e.player?200:250));
-        const memoBudget=part(.25), chosen=[];let size=0;
-        for(let i=lines.length-1;i>=0;i--){if(size+lines[i].length+1>memoBudget)continue;chosen.unshift(lines[i]);size+=lines[i].length+1;}
-        add('memory','STORY MEMORY (chronological records)',chosen.join('\n'),memoBudget);
+        const memoBudget=part(.25), chosen=new Map();let size=0;
+        const pick=(e,limit)=>{const i=selected.indexOf(e);if(i<0||chosen.has(i))return;const line=lines[i];if(size+line.length+1>limit)return;chosen.set(i,line);size+=line.length+1;};
+        // Give older relevant events a reserved share, then fill the balance with recent turns.
+        for(const e of distant)pick(e,Math.floor(memoBudget*.35));
+        for(const e of [...recent].reverse())pick(e,memoBudget);
+        for(const e of [...selected].reverse())pick(e,memoBudget);
+        add('memory','STORY MEMORY (chronological records)',[...chosen].sort((a,b)=>a[0]-b[0]).map(x=>x[1]).join('\n'),memoBudget);
         const timeline=(s.narrative_timeline||[]).slice(-8).join('\n'), rel=(s.relationship_matrix||[]).slice(-6).join('\n');
         const journal=typeof MobileAgents!=='undefined'?MobileAgents.journalContext(s):'';
         add('context','SCENE / STATS / JOURNAL', [c.location_context,c.stats_context,journal,timeline,rel].filter(Boolean).join('\n'),part(.15));
@@ -192,6 +199,7 @@ const StoryMemory = {
         ReaderFlow.completeTurn=async function(prompt,state,signal,options={}){
             const meta=prompt?.storyMemory;
             if(!meta)return turn.call(this,prompt,state,signal,options);
+            meta.retry=false;meta.budget=null;
             await StoryMemory.load(meta);
             if(signal?.aborted)throw new DOMException('Aborted','AbortError');
             const tokens=state.apiProvider==='koboldcpp'?this.storyBudget(state,options.storyOpening):768;
@@ -203,7 +211,8 @@ const StoryMemory = {
                 try{
                     const ctx=Math.max(1024,Math.min(16384,Number(state.koboldcpp_context_size)||4096));
                     const input=StoryMemory.render(meta,tokens);
-                    const res=await fetch('http://127.0.0.1:5001/api/extra/tokencount',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({prompt:input.text}),signal:ctrl.signal});
+                    const endpoint=String(state.koboldcpp_url||'http://127.0.0.1:5001').match(/^https?:\/\/[^/]+/i)?.[0]||'http://127.0.0.1:5001';
+                    const res=await fetch(endpoint+'/api/extra/tokencount',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({prompt:input.text}),signal:ctrl.signal});
                     if(res.ok){const data=await res.json(),count=Number(data.value??data.count);if(count>0&&count+tokens+192>ctx)meta.budget=Math.max(256,Math.floor(input.text.length*(ctx-tokens-192)/count*.9));}
                 }catch(e){if(signal?.aborted)throw e;}finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}
             }
@@ -225,7 +234,10 @@ const StoryMemory = {
             const original=choices.call(this,state,last), player=StoryMemory.activePlayer(state);
             const recent=StoryMemory.messages(state.chat_history).filter(m=>StoryMemory.isPlayer(m,player)).slice(-4).map(m=>StoryMemory.clip(m.content,220));
             const max=state.apiProvider==='koboldcpp'?Math.max(350,Math.min(3500,StoryMemory.budget(state,192)-720)):3500;
-            return StoryMemory.clip(original,max)+'\nAvoid repeating these already selected actions: '+recent.join(' | ')+'\nOffer actions that exploit the latest result or move the plot forward; do not re-investigate unchanged evidence.\nFour choices:';
+            const instruction='\nOffer four distinct next actions. Do not repeat already selected actions: '+StoryMemory.clip(recent.join(' | '),Math.floor(max*.16))+'\nFour choices:';
+            const latest='\nLatest scene (use this):\n'+StoryMemory.clip(last?.content||'',Math.floor(max*.40));
+            const head=StoryMemory.clip(original,Math.max(100,max-latest.length-instruction.length));
+            return head+latest+instruction;
         };
     },
     exportActive(){
