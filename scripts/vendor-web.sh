@@ -67,3 +67,7 @@ node ../../../../tests/mobile-edition.test.cjs index.html
 # World Discovery: online references + original local adventures.
 python3 ../../../../scripts/world-optimize.py index.html
 node ../../../../tests/world-discovery.test.cjs index.html
+
+# Reader turn completion + mobile choose-your-own-adventure.
+python3 ../../../../scripts/reader-optimize.py index.html
+node ../../../../tests/reader-flow.test.cjs index.html
