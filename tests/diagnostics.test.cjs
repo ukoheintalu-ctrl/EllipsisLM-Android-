@@ -20,17 +20,19 @@ let requests=[];
 ctx.fetch=async (url,options)=>{
     requests.push({url,method:options.method||'GET'});
     assert(url.startsWith('http://127.0.0.1:5001/'));
+    if(url.endsWith('/api/extra/true_max_context_length'))return Response.json({value:4096});
     if(url.endsWith('/v1/models'))return Response.json({data:[{id:'/private/SECRET_MODEL.gguf'}]});
     if(url.endsWith('/api/extra/tokencount'))return Response.json({value:20});
     const body=JSON.parse(options.body);assert(!body.messages[0].content.includes('PRIVATE_'));assert(body.max_tokens<=128);
-    const value=body.max_tokens===96?actionResponse:'The traveler checks the brass key. The station clock chimes. A door swings open.';
+    const prompt=body.messages[0].content;
+    const value=prompt.includes('Latest action: Switch off')?'The terminal went dark. The assistant fell silent.':prompt.includes('Latest action: Inspect')?'A mechanical catch is visible on the door.':prompt.includes('Latest action: Wait')?'The latch clicks and the door opens.':prompt.includes('Health:')?'Health: 10\nInventory: brass key\nQuest: find exit.':prompt.includes('Persona:')?'Fact: Mira gave a lantern.\nPersona: calm.':prompt.includes('Message:')?'Scene: Mira asks traveler to wait.\nMessage: Please wait.':prompt.includes('north door')?'The red key opens the north door.':body.max_tokens===96?actionResponse:'The traveler checks the brass key. The station clock chimes. A door swings open.';
     // Split both the UTF-8 payload and SSE framing across chunks.
     const wire='data: '+JSON.stringify({choices:[{delta:{content:value.slice(0,20)}}]})+'\n\ndata: '+JSON.stringify({choices:[{delta:{content:value.slice(20)},finish_reason:'stop'}],usage:{completion_tokens:25}})+'\n\ndata: [DONE]\n\n';
     const bytes=new TextEncoder().encode(wire);
     return new Response(new ReadableStream({start(c){for(let i=0;i<bytes.length;i+=7)c.enqueue(bytes.slice(i,i+7));c.close();}}),{headers:{'content-type':'text/event-stream'}});
 };
 (async()=>{
-    assert.equal(D.checkAgents().metrics.generationCombinations,3840);assert.equal(D.checkContext().status,'pass');fixture.koboldcpp_context_size=53248;assert.equal(D.checkContext().status,'warn');assert.equal(D.checkContext().metrics.appContextCeiling,16384);fixture.koboldcpp_context_size=4096;
+    assert.equal(D.checkAgents().metrics.generationCombinations,3840);assert.equal(D.checkContext().status,'warn');fixture.koboldcpp_context_size=53248;assert.equal(D.checkContext().status,'warn');assert.equal(D.checkContext().metrics.appContextCeiling,16384);fixture.koboldcpp_context_size=4096;
     assert.equal(D.checkText().status,'pass');assert.equal(D.checkChoices().status,'pass');assert.equal(D.checkProgression().status,'pass');
     console.log('PASS: 256 agent combinations, 3,840 length/style combinations, narrative advancement, completion, encoding and actual choice parser.');
     const quick=await D.checkMemory(false,new AbortController().signal);assert.equal(quick.metrics.messages,150);
@@ -51,21 +53,21 @@ ctx.fetch=async (url,options)=>{
     listeners.error({error:{name:'TypeError',message:'SECRET_ERROR_TEXT'},filename:'https://PRIVATE_URL/index.html',lineno:321,colno:10,target:ctx.window});
     listeners.unhandledrejection({reason:{name:'Error',message:'SECRET_ERROR_TEXT',stack:'Error: SECRET_ERROR_TEXT\n at mystery (https://PRIVATE_URL/story-memory.js:42:11)'}});listeners.error({target:{tagName:'LINK',rel:'stylesheet',href:'https://PRIVATE_URL/SECRET_CSS'}});
     await D.run('quick');
-    let report=D.report();assert.equal(report.testRun.state,'completed');assert.equal(report.testRun.results.length,9);
+    let report=D.report();assert.equal(report.testRun.state,'completed');assert.equal(report.testRun.results.length,16);
     assert.equal(report.testRun.results.find(x=>x.id==='connection').status,'pass');
     assert.equal(report.testRun.results.find(x=>x.id==='storage').status,'warn'); // Node has no real IndexedDB.
     const timing=report.runtimeSinceWebViewOpen.requestTimings.at(-1);assert.equal(timing.agent,'choices');assert(timing.queueMs>=20);assert(timing.executionMs>=10);assert.equal(timing.promptCharacters,'SECRET_PROMPT'.length);assert.equal(timing.outputCharacters,'SECRET_GENERATED_TEXT'.length);assert.equal(timing.requestedMaxTokens,192);
     assert.equal(report.runtimeSinceWebViewOpen.errorCategories.length,3);assert.equal(report.runtimeSinceWebViewOpen.errorCategories[0].component,'index.html');assert.equal(report.runtimeSinceWebViewOpen.errorCategories[0].line,321);assert.equal(report.runtimeSinceWebViewOpen.errorCategories[1].component,'story-memory.js');assert.equal(report.runtimeSinceWebViewOpen.errorCategories[1].line,42);assert.equal(report.runtimeSinceWebViewOpen.errorCategories[2].resourceTag,'LINK');assert.equal(report.runtimeSinceWebViewOpen.errorCategories[2].resourceOrigin,'remote');
     // Full suite with a mocked local model, preserving the real story and settings.
-    await D.run('full');report=D.report();assert.equal(report.testRun.state,'completed');assert.equal(report.testRun.results.length,11);
-    for(const id of ['agents','text','choices','progression','memory','connection','benchmark','liveChoices'])assert.equal(report.testRun.results.find(x=>x.id===id).status,'pass',id);
+    await D.run('full');report=D.report();assert.equal(report.testRun.state,'completed');assert.equal(report.testRun.results.length,22);
+    for(const id of ['agents','text','choices','progression','memory','connection','benchmark','liveChoices','reservation','liveProgression','liveAgents','longContext'])assert.equal(report.testRun.results.find(x=>x.id===id).status,'pass',id);
     assert.equal(report.testRun.results.find(x=>x.id==='liveChoices').metrics.validChoices,4);
     assert.equal(M.busy,false);assert.equal(JSON.stringify(fixture),frozen);
     for(const secret of ['PRIVATE_STORY_ID','PRIVATE_NARRATIVE_ID','SECRET_PROMPT','SECRET_KEY','PRIVATE_CHAT','SECRET_GENERATED_TEXT','SECRET_ERROR_TEXT','SECRET_MODEL','PRIVATE_DEVICE_NAME','PRIVATE_URL','SECRET_CSS','/private/model.gguf','The traveler checks'])assert(!JSON.stringify(report).includes(secret),secret);
     assert(storage.size===1);
     console.log('PASS: quick/full orchestration, mock local model connection and choices, privacy redaction, session metrics, persisted report, unchanged story and scheduler released.');
-    M.busy=true;await D.run('quick');assert.equal(D.report().testRun.results.at(-1).status,'skip');assert.equal(M.busy,true);M.busy=false;
-    const before=requests.length;const interrupted=D.run('full');D.stop();await interrupted;assert(D.report().testRun.state==='cancelled');assert.equal(requests.length,before);
+    M.busy=true;const busyRun=D.run('full');setTimeout(()=>{M.busy=false;M.schedule();},1500);await busyRun;assert.equal(D.report().testRun.results.find(x=>x.id==='reservation').status,'pass');assert.equal(D.report().testRun.results.length,22);assert(!D.report().testRun.results.some(x=>x.status==='skip'));
+    const before=requests.length;const interrupted=D.run('full');D.stop();await interrupted;assert(D.report().testRun.state==='cancelled');assert.equal(requests.length,before);assert.equal(D.report().testRun.results.length,22);assert(D.report().testRun.results.every(x=>x.status==='cancelled'));
     console.log('PASS: busy scheduler is not interrupted; Stop prevents further requests.');
     for(const match of html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi))if(match[1].trim())new vm.Script(match[1]);
     console.log('PASS: actual packaged inline JavaScript syntax and both diagnostics entry points.');
