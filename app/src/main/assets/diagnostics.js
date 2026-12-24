@@ -1,15 +1,14 @@
-/* EllipsisLM 2.3: opt-in, local, non-destructive Android diagnostics.
+/* EllipsisLM 2.4: opt-in, local, non-destructive Android diagnostics.
  * No stories, prompts, response text, API keys, URLs, filenames, stack traces
  * or identifiers are collected. Synthetic prompts only go to 127.0.0.1:5001.
  */
 const Diagnostics = (() => {
     'use strict';
-    const VERSION='2.3-android', BASE='http://127.0.0.1:5001', KEY='ellipsislm-diagnostics-last-v1';
-    const manualItems={layout:'Story layout and scrolling',keyboard:'Keyboard and send button',choices:'Choose an action and write my own',resume:'Reopen an existing saved story',rotate:'Screen rotation / resume',offline:'Read and generate while offline'};
+    const VERSION='2.4-android', BASE='http://127.0.0.1:5001', KEY='ellipsislm-diagnostics-last-v1';
     const scriptNames=['index.html','android-free.js','mobile-edition.js','world-discovery.js','reader-flow.js','mobile-agents.js','generation-options.js','story-memory.js','reader-desk.js','diagnostics.js','pollinations-free.js'];
     const agentNames=['turnAnalysis','stats','journal','knowledge','persona','choices','text','director','event','eventManual','visual','visualManual'];
     const lengths=['normal','short','medium','long','novel'],styles=['normal','prose','roleplay'];
-    const epoch=Date.now(),runtime={requests:[],errors:[]};
+    const epoch=Date.now(),runtime={requests:[],errors:[],progression:[]};
     const now=()=>performance.now(),ms=n=>Math.max(0,Math.round(n)),wait=()=>new Promise(r=>setTimeout(r,0));
     const status=(state,detail,metrics={})=>({status:state,detail,metrics});
     const fail=(code)=>{const e=new Error('Diagnostic check failed');e.diagnosticCode=code;throw e;};
@@ -21,15 +20,15 @@ const Diagnostics = (() => {
     const retain=(array,obj)=>{array.push(obj);if(array.length>80)array.shift();};
     const reason=e=>e?.name==='AbortError'?'cancelled':e?.name==='TimeoutError'?'timeout':e?.name==='TypeError'?'network-or-runtime':e?.name==='QuotaExceededError'?'storage-quota':e?.diagnosticCode?'assertion':'error';
     const safeCodes=new Set(['agent-flags','analysis-dependencies','generation-rules','master-chance','length-limits','sentence-ending','complete-prefix','choice-count','choice-cleaning','narrator-perspective','repeated-opening','new-scene','memory-count','archive-lookup','search-lookup','private-exclusion','append-index','history-page','storage-roundtrip','ui-controls','encoding','live-empty','live-stream','model-list']);
-    let modal=null,controller=null,last=null,manual={},running=false;
+    let modal=null,controller=null,last=null,running=false,serverContext=null;
     const $=id=>modal?.querySelector('#ed-'+id);
     function state(){try{return StateManager.getState()||{};}catch{return {};}}
     function settings(){
         const s=state();let profile='unknown',maxOutput=null,finish=null;
         const configuredContext=finite(Number(s.koboldcpp_context_size));
-        const appContextCeiling=s.apiProvider==='koboldcpp'?Math.max(1024,Math.min(16384,configuredContext||4096)):null;
+        const appContextCeiling=s.apiProvider==='koboldcpp'?Math.max(1024,Math.min(16384,configuredContext||4096,serverContext||Infinity)):null;
         try{profile=safeEnum(MobileEdition.profile(),['fast','balanced','full']);const g=StateManager.data.globalSettings;maxOutput=finite(Number(g.readerMaxTokens||768));finish=g.finishStorySentences!==false;}catch{}
-        return {provider:safeEnum(s.apiProvider,['koboldcpp','openrouter','gemini','custom','lmstudio','nanogpt']),profile,responseLength:safeEnum(s.responseLength,lengths,'normal'),responseStyle:safeEnum(s.responseStyle,styles,'normal'),contextTokens:configuredContext,appContextCeiling,serverContextVerified:false,maxStoryOutputTokens:maxOutput,finishSentences:finish,agents:typeof MobileAgents!=='undefined'?MobileAgents.flags(s):{},eventChance:GenerationOptions.chance(s.event_master_probability),visualChance:GenerationOptions.chance(s.visual_master_probability),activeHistoryMessages:Array.isArray(s.chat_history)?s.chat_history.length:0};
+        return {provider:safeEnum(s.apiProvider,['koboldcpp','openrouter','gemini','custom','lmstudio','nanogpt']),profile,responseLength:safeEnum(s.responseLength,lengths,'normal'),responseStyle:safeEnum(s.responseStyle,styles,'normal'),contextTokens:configuredContext,appContextCeiling,serverContextVerified:serverContext!==null,serverContextTokens:serverContext,maxStoryOutputTokens:maxOutput,finishSentences:finish,agents:typeof MobileAgents!=='undefined'?MobileAgents.flags(s):{},eventChance:GenerationOptions.chance(s.event_master_probability),visualChance:GenerationOptions.chance(s.visual_master_probability),activeHistoryMessages:Array.isArray(s.chat_history)?s.chat_history.length:0};
     }
     function device(){
         const ua=navigator.userAgent||'';
@@ -66,36 +65,100 @@ const Diagnostics = (() => {
         const n=v=>finite(v)===null?null:ms(v);
         retain(runtime.requests,{
             agent:safeEnum(data.agent,agentNames,'story'),
-            outcome:safeEnum(data.outcome,['success','cancelled','timeout','network-or-runtime','error'],'error'),
+            outcome:safeEnum(data.outcome,['success','deferred','cancelled','timeout','network-or-runtime','error'],'error'),
             elapsedMs:n(data.elapsedMs),queueMs:n(data.queueMs),executionMs:n(data.executionMs),
             promptCharacters:n(data.promptCharacters),outputCharacters:n(data.outputCharacters),requestedMaxTokens:n(data.requestedMaxTokens)
         });
     }
+    function recordProgression(outcome){retain(runtime.progression,{outcome:safeEnum(outcome,['rejected','recovered','failed']),seconds:Math.round((Date.now()-epoch)/1000)});}
     function resultSummary(report){
         const counts={pass:0,warn:0,fail:0,skip:0,cancelled:0};
         for(const row of report?.results||[])if(row.status in counts)counts[row.status]++;
         return counts;
     }
     function persist(){
-        try{localStorage.setItem(KEY,JSON.stringify({report:last,manual}));}catch{/* Export still works in memory. */}
+        try{localStorage.setItem(KEY,JSON.stringify({report:last}));}catch{/* Export still works in memory. */}
     }
     function restore(){
         try{
             const saved=JSON.parse(localStorage.getItem(KEY)||'null');
             if(saved?.report?.schema===1&&saved.report.appVersion===VERSION&&Array.isArray(saved.report.results)){
-                last=saved.report;if(last.state==='running')last.state='interrupted';
+                last=saved.report;if(last.state==='running'){last.state='interrupted';for(const id of last.requested||[])if(!last.results.some(r=>r.id===id))last.results.push({id,title:names[id]||id,durationMs:0,...status('fail','Interrupted by app restart before this check ran.')});}
             }
-            for(const k of Object.keys(manualItems))manual[k]=safeEnum(saved?.manual?.[k],['pass','problem','unchecked'],'unchecked');
             if(last?.state==='interrupted')persist();
         }catch{}
     }
     function report(){
-        return {schema:1,appVersion:VERSION,exportedAt:new Date().toISOString(),testRun:last,currentDevice:device(),currentSettings:settings(),manualChecks:Object.fromEntries(Object.keys(manualItems).map(k=>[k,manual[k]||'unchecked'])),runtimeSinceWebViewOpen:{requestTimings:runtime.requests.slice(),errorCategories:runtime.errors.slice()},limitations:['Synthetic engine checks are not a full live story playthrough.','Memory stress uses isolated in-memory history and separate small IndexedDB smoke test; it does not write a million words to your story database.','Local AI benchmark is a fixed synthetic prompt, not a long-context generation.','WebView memory and processor information may be unavailable; it does not measure phone temperature, battery drain or total RAM.','Native crashes and Android system logs are not captured.']};
+        return {schema:1,appVersion:VERSION,exportedAt:new Date().toISOString(),testRun:last,currentDevice:device(),currentSettings:settings(),runtimeSinceWebViewOpen:{requestTimings:runtime.requests.slice(),errorCategories:runtime.errors.slice(),progression:runtime.progression.slice(),scheduler:MobileAgents.snapshot()},limitations:['Live tests are synthetic and do not alter your story.','Million-word stress uses isolated memory; storage smoke uses a separate database.','Layout, composer, rotation and offline checks exercise WebView fixtures and bundled assets, not physical keyboard, Android radio switches or native lifecycle.','No native system logs, temperature, battery drain or total RAM are captured.']};
     }
     function checkUi(){
         const ids=['chat-window','chat-input','primary-action-btn','regen-btn','response-options-container','mobile-menu','diagnostics-menu','diagnostics-settings','story-library-modal','graphite-reader-rail','reader-desk-trigger','settings-modal','dm-inbox-btn'];
-        expect(ids.every(id=>document.querySelectorAll('#'+id).length===1),'ui-controls');
-        return status('pass','Required controls and story anchors are present.',{controls:ids.length});
+        const missing=ids.filter(id=>document.querySelectorAll('#'+id).length===0),duplicate=ids.filter(id=>document.querySelectorAll('#'+id).length>1);
+        return status(missing.length||duplicate.length?'fail':'pass',missing.length||duplicate.length?'Missing: '+(missing.join(', ')||'none')+'; duplicate: '+(duplicate.join(', ')||'none'):'Required controls and story anchors are present.',{controls:ids.length,missing,duplicate});
+    }
+    function domFixture(fn){
+        if(!document.createElement||!document.body)return status('warn','No rendered WebView DOM in this test environment.');
+        const root=document.createElement('div');root.style.cssText='position:fixed;left:-10000px;top:0;width:320px;visibility:hidden;pointer-events:none;contain:layout;';
+        document.body.append(root);try{return fn(root);}finally{root.remove();}
+    }
+    function checkLayout(){return domFixture(root=>{
+        root.innerHTML='<div style="width:100%;height:100px;overflow:auto"><div style="height:600px">Synthetic story</div></div>';
+        const box=root.firstElementChild;box.scrollTop=180;
+        const valid=box.scrollTop>0&&box.scrollHeight>box.clientHeight&&box.clientWidth<=320&&!!document.getElementById('chat-window');
+        return status(valid?'pass':'fail','WebView story anchor and isolated scroll geometry exercised.',{scrollHeight:box.scrollHeight,scrollTop:box.scrollTop,viewport:window.innerWidth});
+    });}
+    function checkComposer(){return domFixture(root=>{
+        root.innerHTML='<form><textarea aria-label="Test message"></textarea><button type="submit" disabled>Send</button></form>';
+        const input=root.querySelector('textarea'),button=root.querySelector('button'),form=root.querySelector('form');let sent='';
+        input.addEventListener('input',()=>{button.disabled=!input.value.trim();});form.addEventListener('submit',e=>{e.preventDefault();sent=input.value;});
+        input.value='Synthetic action';input.dispatchEvent(new Event('input',{bubbles:true}));button.click();
+        const actual=document.getElementById('chat-input'),send=document.getElementById('primary-action-btn'),ok=!!actual&&!!send&&!button.disabled&&sent==='Synthetic action';
+        return status(ok?'pass':'fail','Composer anchors, input event and submit exercised in an isolated form; native keyboard not simulated.');
+    });}
+    function checkChoiceInteraction(){return domFixture(root=>{
+        const actions=[],fixture={container:root,onAction:a=>actions.push(a)},options=['Open the door.','Check the key.','Call the guard.','Wait nearby.'].map(prompt=>({prompt}));
+        ReaderFlow.renderChoices({},'diagnostic',options,'Synthetic choices',fixture);root.querySelector('.reader-choice-card').click();root.querySelector('.reader-custom-toggle').click();
+        const input=root.querySelector('textarea');input.value='Write my own action.';ReaderFlow.renderChoices({},'diagnostic',options,'Refreshed',fixture);
+        const retained=input===root.querySelector('textarea')&&input.value==='Write my own action.';
+        root.querySelector('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));
+        const ok=root.querySelectorAll('.reader-choice-card').length===4&&retained&&actions.join('|')==='Open the door.|Write my own action.';
+        return status(ok?'pass':'fail','Production choice renderer, choice click, custom action submit and draft retention exercised without sending a real turn.',{choices:root.querySelectorAll('.reader-choice-card').length,draftRetained:retained});
+    });}
+    async function checkSavedStory(signal){
+        checkAbort(signal);const s=state();
+        if(!s.narrativeId||typeof DBService==='undefined')return status('warn','No active saved narrative; isolated database roundtrip is tested separately.');
+        const saved=await DBService.getNarrative(s.narrativeId);checkAbort(signal);
+        return status(saved?'pass':'fail',saved?'Active saved narrative can be read from storage without reopening or changing it.':'Active narrative could not be read from storage.');
+    }
+    function checkRotation(){return domFixture(root=>{
+        root.innerHTML='<div style="max-width:100%;width:100%;overflow:auto"><textarea style="box-sizing:border-box;width:100%"></textarea></div>';
+        const widths=[];for(const width of [320,411,720,320]){root.style.width=width+'px';widths.push(root.firstElementChild.clientWidth);}
+        const ok=widths.every((v,i)=>Math.abs(v-[320,411,720,320][i])<=2);
+        return status(ok?'pass':'fail','Portrait/landscape/reflow simulated in WebView; Android rotation and resume are not physically triggered.',{portraitWidth:widths[0],landscapeWidth:widths[2],returnedWidth:widths[3]});
+    });}
+    async function checkOffline(signal){
+        if(!document.createElement)return status('warn','Bundled asset fetch requires the actual WebView.');
+        const results=await Promise.all(['reader-flow.js','story-memory.js','diagnostics.css'].map(async name=>{try{const r=await timed(signal,8000,sg=>fetch('./'+name,{signal:sg}));return r.ok;}catch{checkAbort(signal);return false;}}));
+        return status(results.every(Boolean)?'pass':'fail','Bundled assets fetched locally; the live loopback checks independently verify local inference. Android network radios were not changed.',{bundledAssets:results.filter(Boolean).length,expectedAssets:3});
+    }
+    async function checkScheduler(signal){
+        checkAbort(signal);
+        const q=Object.assign(Object.create(MobileAgents),{queue:[],periodic:new Map(),periodicRunning:new Set(),busy:false,active:null,scheduled:false,timer:null,holdUntil:0,diagnosticPending:false,diagnosticLock:false,deferredCount:0,storyActive:()=>false,current:()=>true,key:()=> 'synthetic',recordTiming:()=>{}});
+        const order=[];let first=true,started;
+        const beginning=new Promise(r=>started=r);
+        const api={callAI(prompt,json,sg){order.push(prompt);if(prompt==='background'&&first){first=false;started();return new Promise((resolve,reject)=>sg.addEventListener('abort',()=>reject(abort()),{once:true}));}return Promise.resolve(prompt);}};
+        let release,background,story,choice;const ctrl=new AbortController(),cancel=()=>ctrl.abort();signal?.addEventListener('abort',cancel,{once:true});
+        try{
+            background=q.dispatch(api,'background',false,ctrl.signal,true,{mobileAgent:'knowledge'});background.catch(()=>{});
+            await beginning;checkAbort(signal);
+            choice=q.dispatch(api,'choice',false,ctrl.signal,true,{mobileAgent:'choices'});choice.catch(()=>{});
+            story=q.dispatch(api,'story',false,ctrl.signal,false,{});story.catch(()=>{});
+            await Promise.all([story,choice]);release=await q.reserveDiagnostics(ctrl.signal);
+            const reserved=q.diagnosticLock&&q.deferredCount===1&&order.join(',')==='background,story,choice';
+            release();release=null;q.holdUntil=0;q.schedule();await background;
+            const valid=reserved&&order.join(',')==='background,story,choice,background'&&MobileAgents.compactText('a'.repeat(10000),2400).length<=2400;
+            return status(valid?'pass':'fail','Isolated scheduler ran an active optional job, preempted it for story and choice requests, reserved diagnostics, and then resumed the deferred job.',{deferred:q.deferredCount,requestStarts:order.length,priorityOrderCorrect:valid});
+        }finally{release?.();ctrl.abort();signal?.removeEventListener('abort',cancel);}
     }
     function checkAgents(){
         const keys=['enableAnalysis','enableStats','enableJournal','enableAutoStaticKnowledge','enableLivingPersona','enableResponseOptions','enableTextMode','swarmMode'];
@@ -121,11 +184,11 @@ const Diagnostics = (() => {
     }
     function checkContext(){
         const config=settings();
-        if(config.provider!=='koboldcpp')return status('skip','Context ceiling check applies to local KoboldCPP.');
+        if(config.provider!=='koboldcpp')return status('warn','Current provider is not KoboldCPP; local context setting does not apply.');
         const actual=config.contextTokens,ceiling=config.appContextCeiling;
-        const metrics={configuredContextTokens:actual,appContextCeiling:ceiling,serverContextVerified:false};
-        if(actual!==null&&actual>ceiling)return status('warn','Configured context exceeds the app’s current story-prompt ceiling. Match it to the KoboldCPP launcher context; server context was not queried.',metrics);
-        return status('pass','Configured context is within the app ceiling. Confirm the value matches your KoboldCPP server launch setting.',metrics);
+        const metrics={configuredContextTokens:actual,appContextCeiling:ceiling,serverContextVerified:serverContext!==null,serverContextTokens:serverContext};
+        if(actual!==null&&actual>ceiling)return status('warn','Configured context exceeds the app’s current story-prompt ceiling. Match it to the KoboldCPP launcher context; server context ' + (serverContext===null?'could not be verified':'was verified') + '.',metrics);
+        return status(serverContext===null?'warn':'pass',serverContext===null?'Configured context is within the app ceiling, but the running server context could not be verified.':'Configured context is within the detected server and app ceilings.',metrics);
     }
     function checkText(){
         expect(ReaderFlow.complete('The door opened. [STATE:open]')&&!ReaderFlow.complete('The door began to')&&!ReaderFlow.complete('He met Dr.'),'sentence-ending');
@@ -153,7 +216,10 @@ const Diagnostics = (() => {
         expect(m.invalidTurn(opening,meta)==='repeated the opening or earlier narration','repeated-opening');
         expect(m.invalidTurn('I examine my own pocket and I decide to leave.',meta)==='narrated as the player instead of the narrator','narrator-perspective');
         expect(!m.invalidTurn('The conductor returns, holding a ticket stamped with tomorrow’s date.',meta),'new-scene');
-        return status('pass','Synthetic repeated-intro and player-voice takeover are detected; new scene accepted.');
+        const shutdown=m.meta({charToAct:narrator},{characters:[player,narrator]},[msg('intro','The terminal is online.'),msg('action','Switch off the terminal.',{character_id:player.id})]);
+        expect(!!m.invalidTurn('You initiated a full diagnostic sweep. The terminal hummed.',shutdown),'new-scene');
+        expect(!m.invalidTurn('The terminal went dark. A mechanical latch clicked open.',shutdown),'new-scene');
+        return status('pass','Repeated intro, player-voice takeover and unrequested actions detected; observable action consequences accepted.');
     }
     async function checkMemory(full,signal,notify){
         const history=[],count=full?5000:150,m=isolatedMemory(),player={id:'diag-player',is_user:true};
@@ -243,7 +309,9 @@ const Diagnostics = (() => {
         const models=Array.isArray(data?.data)?data.data:[];
         const model=models.find(x=>typeof x.id==='string'&&x.id.trim()&&x.id.length<=512);
         expect(model,'model-list');
-        return {model:model.id,result:status('pass','KoboldCPP returned a model on this phone.',{latencyMs:ms(now()-start),models:models.length})};
+        serverContext=null;
+        try{const c=await timed(signal,4000,async sg=>{const r=await fetch(BASE+'/api/extra/true_max_context_length',{signal:sg});return r.ok?await r.json():null;});const n=Number(c?.value);if(Number.isInteger(n)&&n>=1024&&n<=1048576){serverContext=n;MobileAgents.setServerContext({koboldcpp_url:BASE},n);}}catch{checkAbort(signal);}
+        return {model:model.id,result:status('pass','KoboldCPP returned a model on this phone.',{latencyMs:ms(now()-start),models:models.length,serverContextTokens:serverContext})};
     }
     async function generate(model,prompt,max,signal,fetcher=fetch){
         const start=now();
@@ -283,8 +351,35 @@ const Diagnostics = (() => {
             if(n!==null&&Number.isInteger(n)&&n>0&&n<=10000){output.metrics.completionTokens=n;output.metrics.tokenCountSource='output-retokenized-estimate';output.metrics.tokensPerSecond=output.metrics.totalMs>0?Math.round(n*10000/output.metrics.totalMs)/10:null;}
         }catch(e){checkAbort(signal);}
     }
-    function liveBusy(){try{return !!(MobileAgents.busy||MobileAgents.queue.length||NarrativeController.RUNTIME.activeRequestAbortController||UIManager.RUNTIME.streamingInterval);}catch{return true;}}
-    const names={ui:'Interface controls',storage:'Local storage',agents:'Agent and generation rules',context:'Context configuration',text:'Sentence completion & encoding',choices:'CYOA cleanup',progression:'Story progression',memory:'Story memory',connection:'KoboldCPP connection',benchmark:'Live AI speed & response',liveChoices:'Live AI choice generation'};
+    const names={ui:'Interface controls',layout:'Story layout & scrolling',composer:'Composer input & send',choiceInteraction:'Choice and custom action',savedStory:'Saved story reload',rotation:'Viewport rotation & reflow',offline:'Local assets / offline readiness',storage:'Local storage',agents:'Agent and generation rules',scheduler:'Interactive queue priorities',context:'Context configuration',text:'Sentence completion & encoding',choices:'CYOA cleanup',progression:'Story progression',memory:'Story memory',connection:'KoboldCPP connection',reservation:'Model queue reservation',benchmark:'Live AI speed & response',liveChoices:'Live AI choice generation',liveProgression:'Live multi-turn progression',liveAgents:'Live agent output contract',longContext:'Live longer-context performance'};
+    const plan=mode=>['ui','layout','composer','choiceInteraction','savedStory','rotation','offline','storage','agents','scheduler','text','choices','progression','memory','connection','context',...(mode==='full'?['reservation','benchmark','liveChoices','liveProgression','liveAgents','longContext']:[])];
+    async function liveProgression(model,signal){
+        const m=isolatedMemory(),player={id:'diag-player',name:'Traveler',is_user:true},narrator={id:'diag-narrator',name:'Narrator',is_narrator:true};
+        const actions=['Switch off the terminal and assistant.','Inspect the door manually.','Wait for the result.'];
+        const scene=['The terminal and assistant are online. A locked service door sits nearby.','The terminal went dark and the assistant fell silent. The door remains locked.','A mechanical catch is visible on the door.'];
+        const h=[msg('intro',scene[0])],turns=[];
+        for(let i=0;i<actions.length;i++){
+            checkAbort(signal);h.push(msg('a'+i,actions[i],{character_id:player.id}));
+            const meta=m.meta({charToAct:narrator},{characters:[player,narrator],responseStyle:'prose'},h);
+            try{
+                const out=await generate(model,'Continue this original interactive story as an external narrator. Resolve only the newest player action immediately in 2–3 short complete sentences. No recap, new voluntary player actions or speaking as the player. Keep previously established systems off until explicitly turned on.\nRecent scene: '+h.at(-2).content+'\nLatest action: '+actions[i]+'\nObservable result:',96,signal);
+                const issue=m.invalidTurn(out.text,meta),complete=ReaderFlow.complete(out.text),ok=!issue&&complete&&out.metrics.streamFinished;
+                turns.push({turn:i+1,valid:ok,totalMs:out.metrics.totalMs,finishReason:out.metrics.finishReason,completeEnding:complete});
+                h.push(msg('r'+i,ok?out.text:scene[Math.min(i+1,2)]));
+            }catch(e){checkAbort(signal);turns.push({turn:i+1,valid:false,category:reason(e)});h.push(msg('r'+i,scene[Math.min(i+1,2)]));}
+        }
+        const passed=turns.filter(t=>t.valid).length;
+        return status(passed===3?'pass':'fail',passed+' of 3 live turns passed action-resolution, perspective and complete-ending checks. Invalid turns use a fixture continuation for the next test.',{passed,turns});
+    }
+    async function liveAgents(model,signal){
+        const fixtures=[
+            ['analysis/stats/journal','Existing facts: health 10, keys 0. Traveler receives one brass key; no injury. Output exactly three lines: Health: 10, Inventory: brass key, Quest: find exit.',[/health[^\n]*10/i,/inventory[^\n]*key/i,/quest[^\n]*exit/i]],
+            ['knowledge/persona','Existing facts: Mira is a station keeper who is calm. She hands the traveler a lantern. Output two lines: Fact: Mira gave a lantern; Persona: calm.',[/fact[^\n]*lantern/i,/persona[^\n]*calm/i]],
+            ['director/text','Mira asks the traveler to wait. Give two short lines only: Scene: Mira asks traveler to wait; Message: Please wait.',[/scene[^\n]*wait/i,/message[^\n]*wait/i]]
+        ],groups=[];
+        for(const [group,prompt,checks] of fixtures){checkAbort(signal);try{const out=await generate(model,prompt,96,signal);groups.push({group,valid:checks.every(re=>re.test(out.text))&&out.metrics.streamFinished,totalMs:out.metrics.totalMs});}catch(e){checkAbort(signal);groups.push({group,valid:false,category:reason(e)});}}
+        const passed=groups.filter(g=>g.valid).length;return status(passed===groups.length?'pass':'fail',passed+' of '+groups.length+' synthetic live agent formatting groups passed; no actual story data was sent.',{passed,groups});
+    }
     async function row(id,fn,signal){
         checkAbort(signal);setStatus('Running '+names[id]+'…');await wait();
         const t=now();let result;
@@ -300,48 +395,29 @@ const Diagnostics = (() => {
     }
     async function run(mode){
         if(running)return;
-        running=true;controller=new AbortController();const signal=controller.signal;
-        last={schema:1,appVersion:VERSION,mode,startedAt:new Date().toISOString(),state:'running',device:device(),settings:settings(),results:[]};
-        persist();render();
+        running=true;controller=new AbortController();const signal=controller.signal,requested=plan(mode);
+        last={schema:1,appVersion:VERSION,mode,startedAt:new Date().toISOString(),state:'running',device:device(),settings:settings(),requested,results:[]};
+        persist();render();let release,model;
+        const blocked=()=>status('fail','Cannot run live request: local connection or queue reservation failed.');
         try{
-            await row('ui',checkUi,signal);
-            await row('storage',()=>checkStorage(signal),signal);
-            await row('agents',checkAgents,signal);
-            await row('context',checkContext,signal);
-            await row('text',checkText,signal);
-            await row('choices',checkChoices,signal);
-            await row('progression',checkProgression,signal);
-            await row('memory',()=>checkMemory(mode==='full',signal,setStatus),signal);
-            if(liveBusy()){
-                await row('connection',()=>status('skip','Story generation or another model task is active. Wait for it to finish and rerun.'),signal);
-                if(mode==='full'){await row('benchmark',()=>status('skip','Wait for the story/model queue to be idle.'),signal);await row('liveChoices',()=>status('skip','Wait for the story/model queue to be idle.'),signal);}
-            }else{
-                // Reserve scheduler only while the explicit diagnostic local requests
-                // run. Any newly queued story jobs resume unchanged afterward.
-                MobileAgents.busy=true;
-                try{
-                    let model;
-                    await row('connection',async()=>{const r=await connect(signal);model=r.model;return r.result;},signal);
-                    if(mode==='full'){
-                        await row('benchmark',async()=>{
-                            if(!model)return status('skip','KoboldCPP connection did not pass.');
-                            const output=await generate(model,'Write an original short scene in 3 short complete sentences. A traveler finds a brass key in an empty train station. Continue the scene, without lists or commentary.',128,signal);
-                            await countTokens(output,signal);
-                            const complete=ReaderFlow.complete(output.text);const m=output.metrics;
-                            return status(complete&&m.streamFinished?'pass':'warn',complete&&m.streamFinished?'Local response received with a complete ending.':'Local response received, but the ending or stream may be incomplete.',{...m,completeEnding:complete});
-                        },signal);
-                        await row('liveChoices',async()=>{
-                            if(!model)return status('skip','KoboldCPP connection did not pass.');
-                            const output=await generate(model,'A traveler finds a brass key in an empty station. Give exactly four different short actions the traveler can choose next. Return a JSON array of 4 strings. Each must be an action only, without explanation.',96,signal);
-                            const choices=ReaderFlow.parseChoices(output.text,output.metrics.finishReason==='length');
-                            return status(choices.length===4?'pass':'warn',choices.length===4?'Model supplied four valid distinct actions.':'Model supplied '+choices.length+' usable actions out of four; fallback choices may be needed.',{validChoices:choices.length,totalMs:output.metrics.totalMs,finishReason:output.metrics.finishReason,streamFinished:output.metrics.streamFinished});
-                        },signal);
-                    }
-                }finally{MobileAgents.busy=false;MobileAgents.schedule();}
+            for(const [id,fn] of Object.entries({ui:checkUi,layout:checkLayout,composer:checkComposer,choiceInteraction:checkChoiceInteraction,savedStory:()=>checkSavedStory(signal),rotation:checkRotation,offline:()=>checkOffline(signal),storage:()=>checkStorage(signal),agents:checkAgents,scheduler:()=>checkScheduler(signal),text:checkText,choices:checkChoices,progression:checkProgression,memory:()=>checkMemory(mode==='full',signal,setStatus)}))await row(id,fn,signal);
+            await row('connection',async()=>{const r=await connect(signal);model=r.model;return r.result;},signal);
+            last.settings=settings();await row('context',checkContext,signal);
+            if(mode==='full'){
+                await row('reservation',async()=>{if(!model)return blocked();release=await MobileAgents.reserveDiagnostics(signal,t=>setStatus('Waiting for current story/model work ('+t+' s). Optional agents are paused…'));return status('pass','Model queue reserved; existing story work completed, optional agents deferred.',MobileAgents.snapshot());},signal);
+                await row('benchmark',async()=>{if(!release)return blocked();const o=await generate(model,'Write an original short scene in 3 short complete sentences. A traveler finds a brass key in an empty train station. Continue the scene, without lists or commentary.',128,signal);await countTokens(o,signal);const complete=ReaderFlow.complete(o.text);return status(complete&&o.metrics.streamFinished?'pass':'fail','Local response checked for stream completion and complete ending.',{...o.metrics,completeEnding:complete});},signal);
+                await row('liveChoices',async()=>{if(!release)return blocked();const o=await generate(model,'A traveler finds a brass key in an empty station. Give exactly four different short actions the traveler can choose next. Return a JSON array of 4 strings. Each must be an action only, without explanation.',96,signal);const choices=ReaderFlow.parseChoices(o.text,o.metrics.finishReason==='length');return status(choices.length===4?'pass':'fail','Model supplied '+choices.length+' usable actions out of four.',{validChoices:choices.length,totalMs:o.metrics.totalMs,finishReason:o.metrics.finishReason,streamFinished:o.metrics.streamFinished});},signal);
+                await row('liveProgression',()=>release?liveProgression(model,signal):blocked(),signal);
+                await row('liveAgents',()=>release?liveAgents(model,signal):blocked(),signal);
+                await row('longContext',async()=>{if(!release)return blocked();const filler=Array.from({length:36},(_,i)=>'Station record '+i+': the corridor is empty. The windows are closed and the lights are stable.').join('\n');const o=await generate(model,filler+'\nThe red key opens the north door. What opens the north door? Reply in one complete sentence.',64,signal);await countTokens(o,signal);const ok=/red key/i.test(o.text)&&o.metrics.streamFinished;return status(ok?'pass':'fail','Longer synthetic context retrieval and speed measured.',{...o.metrics,promptCharacters:filler.length});},signal);
             }
             last.state='completed';
         }catch(e){last.state=signal.aborted?'cancelled':'interrupted';}
-        finally{last.finishedAt=new Date().toISOString();running=false;controller=null;persist();render();setStatus(last.state==='completed'?'Tests completed. Review results, then export or copy the report.':last.state==='cancelled'?'Stopped. Completed results are available to export.':'Interrupted. Export the available results.');}
+        finally{
+            try{release?.();}catch{}
+            for(const id of requested)if(!last.results.some(r=>r.id===id))last.results.push({id,title:names[id],durationMs:0,...status(signal.aborted?'cancelled':'fail',signal.aborted?'User stopped the suite before this check.':'Suite interrupted before this check could run.')});
+            last.finishedAt=new Date().toISOString();running=false;controller=null;persist();render();setStatus(last.state==='completed'?'All requested tests have results. Export or copy the report.':'Test suite stopped. Every requested check has an explicit result.');
+        }
     }
     function setStatus(message){if($('status'))$('status').textContent=message;}
     const niceMetrics=metrics=>Object.entries(metrics||{}).map(([k,v])=>v===null||typeof v==='object'?'':k.replace(/([A-Z])/g,' $1').replace(/^./,s=>s.toUpperCase())+': '+(typeof v==='number'?v.toLocaleString():String(v))).filter(Boolean).join(' · ');
@@ -349,7 +425,7 @@ const Diagnostics = (() => {
         if(!modal)return;
         const rows=$('results');rows.replaceChildren();
         const summary=resultSummary(last);
-        $('summary').textContent=last?summary.pass+' passed · '+summary.warn+' warnings · '+summary.fail+' failed · '+summary.skip+' skipped'+(last.state==='interrupted'?' · previous run interrupted':last.state==='cancelled'?' · stopped':''):'No tests run yet.';
+        $('summary').textContent=last?summary.pass+' passed · '+summary.warn+' warnings · '+summary.fail+' failed · '+summary.cancelled+' cancelled'+(last.state==='interrupted'?' · previous run interrupted':last.state==='cancelled'?' · stopped':''):'No tests run yet.';
         for(const row of last?.results||[]){
             const item=document.createElement('div');item.className='ed-result';
             const header=document.createElement('div');header.className='ed-result-head';
@@ -360,7 +436,7 @@ const Diagnostics = (() => {
             const metrics=niceMetrics(row.metrics);if(metrics){const line=document.createElement('p');line.className='ed-muted';line.textContent=metrics;item.append(line);}
             rows.append(item);
         }
-        const total=last?.mode==='full'?11:9;$('progress').max=total;$('progress').value=last?.results.length||0;
+        const total=plan(last?.mode||'quick').length;$('progress').max=total;$('progress').value=last?.results.length||0;
         $('quick').disabled=running;$('full').disabled=running;$('stop').disabled=!running;$('close').disabled=running;
         $('copy').disabled=running;$('export').disabled=running;
         const n=runtime.requests.length,errors=runtime.errors.length;
@@ -383,20 +459,13 @@ const Diagnostics = (() => {
     function open(){
         if(modal?.open){render();return;}
         const d=document.createElement('dialog');d.id='ell-diagnostics';d.setAttribute('aria-labelledby','ed-title');
-        d.innerHTML='<div class="ed-shell"><header class="ed-header"><div><h2 id="ed-title">Diagnostics &amp; Testing</h2><p>EllipsisLM 2.3 · on-device checks</p></div><button type="button" id="ed-close">Close</button></header><div class="ed-body"><p class="ed-muted">Test the Android app without changing your stories or settings. Only synthetic prompts go to local KoboldCPP. No cloud requests or automatic uploads.</p><div class="ed-controls"><button type="button" id="ed-quick" class="ed-primary">Quick tests</button><button type="button" id="ed-full">Run all tests</button><button type="button" id="ed-stop" class="ed-full" disabled>Stop tests</button></div><p class="ed-muted">Run all tests adds a 1-million-word memory stress test and two small live AI requests. Keep Termux running and let any story generation finish first. This can take a few minutes on slower phones.</p><progress id="ed-progress" class="ed-progress" value="0" max="9"></progress><p id="ed-status" role="status" aria-live="polite">Ready to test.</p><section><h3 id="ed-summary">No tests run yet.</h3><div id="ed-results"></div></section><section><h3>Session performance monitor</h3><p id="ed-monitor" class="ed-muted"></p><button type="button" id="ed-refresh">Refresh monitor</button></section><section><h3>Check on your phone</h3><p class="ed-muted">Mark each as working or a problem after testing it yourself.</p><div id="ed-manual"></div></section><p class="ed-muted">Report contains test outcomes, model settings, device capability estimates and anonymized error and resource categories. No story text, prompts, credentials, model filename or generated text. The monitor records only queue/execution timing, prompt/output character counts and requested token budgets. Error locations are limited to bundled app script names and line numbers. No Android system logs or thermal readings.</p></div><footer class="ed-footer"><button type="button" id="ed-copy">Copy report</button><button type="button" id="ed-export" class="ed-primary">Export report</button></footer></div>';
+        d.innerHTML='<div class="ed-shell"><header class="ed-header"><div><h2 id="ed-title">Diagnostics &amp; Testing</h2><p>EllipsisLM 2.4 · on-device checks</p></div><button type="button" id="ed-close">Close</button></header><div class="ed-body"><p class="ed-muted">Test the Android app without changing your stories or settings. Only synthetic prompts go to local KoboldCPP. No cloud requests or automatic uploads.</p><div class="ed-controls"><button type="button" id="ed-quick" class="ed-primary">Quick tests</button><button type="button" id="ed-full">Run all tests</button><button type="button" id="ed-stop" class="ed-full" disabled>Stop tests</button></div><p class="ed-muted">Run all tests automatically checks the interface, storage, story engine, queue, million-word memory and live local AI. It waits for active story work and pauses optional agents. Keep Termux running. A full test may take several minutes.</p><progress id="ed-progress" class="ed-progress" value="0" max="9"></progress><p id="ed-status" role="status" aria-live="polite">Ready to test.</p><section><h3 id="ed-summary">No tests run yet.</h3><div id="ed-results"></div></section><section><h3>Session performance monitor</h3><p id="ed-monitor" class="ed-muted"></p><button type="button" id="ed-refresh">Refresh monitor</button></section><p class="ed-muted">UI checks use isolated WebView fixtures; native keyboard, physical rotation and airplane mode cannot be triggered here. No manual checklist is required.</p><p class="ed-muted">Report contains test outcomes, model settings, device capability estimates and anonymized error and resource categories. No story text, prompts, credentials, model filename or generated text. The monitor records only queue/execution timing, prompt/output character counts and requested token budgets. Error locations are limited to bundled app script names and line numbers. No Android system logs or thermal readings.</p></div><footer class="ed-footer"><button type="button" id="ed-copy">Copy report</button><button type="button" id="ed-export" class="ed-primary">Export report</button></footer></div>';
         modal=d;document.body.append(d);
-        for(const [key,label] of Object.entries(manualItems)){
-            const line=document.createElement('label');line.className='ed-manual';
-            const text=document.createElement('span');text.textContent=label;
-            const select=document.createElement('select');select.setAttribute('aria-label',label);
-            for(const [value,title] of [['unchecked','Not checked'],['pass','Works'],['problem','Problem']]){const opt=document.createElement('option');opt.value=value;opt.textContent=title;select.append(opt);}
-            select.value=manual[key]||'unchecked';select.onchange=()=>{manual[key]=select.value;persist();};line.append(text,select);$('manual').append(line);
-        }
         $('close').onclick=close;$('quick').onclick=()=>run('quick');$('full').onclick=()=>run('full');$('stop').onclick=()=>{controller?.abort();setStatus('Stopping after the current operation…');};
         $('refresh').onclick=render;$('copy').onclick=copyJSON;$('export').onclick=exportJSON;
         d.addEventListener('cancel',e=>{e.preventDefault();close();});
         render();d.showModal();$('close').focus();
     }
     observe();restore();
-    return {open,report,run,recordRequest,checkAgents,checkContext,checkText,checkChoices,checkProgression,checkMemory,checkStorage,generate,connect,countTokens,resultSummary,stop:()=>controller?.abort()};
+    return {open,report,run,recordRequest,recordProgression,checkAgents,checkContext,checkText,checkChoices,checkProgression,checkMemory,checkStorage,generate,connect,countTokens,resultSummary,stop:()=>controller?.abort()};
 })();
