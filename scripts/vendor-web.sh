@@ -96,3 +96,7 @@ node ../../../../tests/reader-desk.test.cjs index.html
 # Final original graphite UI theme; all generation and data patches precede it.
 python3 ../../../../scripts/graphite-theme.py index.html
 node ../../../../tests/graphite-theme.test.cjs index.html
+
+# Isolated on-device diagnostics and privacy-safe performance reports.
+python3 ../../../../scripts/diagnostics-optimize.py index.html
+node ../../../../tests/diagnostics.test.cjs index.html
