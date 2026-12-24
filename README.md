@@ -95,3 +95,9 @@ The shared Expand editor action is available on narrative authoring text fields 
 ### Android 1.9 — story progression and large histories
 
 The narrator now resolves the selected action from the last scene ending, detects copied openings and first-person narrator takeover, and retries once before saving a response. CYOA options are direct action text only. Long narratives retain their entire canonical chat in IndexedDB and render 80-message pages with earlier/newer navigation. An incrementally maintained compact lexical index retrieves relevant distant events on demand; the local model still receives only context-sized excerpts.
+
+### Android 2.0 — Story toolbox and competitor-inspired improvements
+
+Open **Story toolbox** above the chat composer. Search the complete public narrative with paginated results and jump directly to an earlier message, see its word count, save up to 1,000 words of pinned plot facts, retry the latest AI scene with your own one-time instructions, create a named alternate playthrough from the current save, and export the complete public story as text. Pinned facts are abbreviated in the AI context when space is limited. Alternate playthroughs retain narrative state and share story-level world settings/assets. These local utilities use no paid service or second model.
+
+Fixed the retry animation so temporary “thinking” text never overwrites the saved response, and Director retries receive history from before the scene they are replacing. See [competitive research and implementation notes](docs/COMPETITIVE-RESEARCH.md) for reference products, licensing, limitations and the test strategy.
