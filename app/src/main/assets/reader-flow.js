@@ -125,41 +125,65 @@ const ReaderFlow = {
     },
     fallbacks(){
         return [
-            {label:'Investigate',prompt:'I take a closer look at what is happening before making a decision.'},
-            {label:'Ask',prompt:'I ask the people present for more information about the situation.'},
-            {label:'Take action',prompt:'I act on the most immediate problem, staying alert to the consequences.'},
-            {label:'Reconsider',prompt:'I step back and consider a different approach before proceeding.'}
+            {prompt:'Inspect the surroundings.'},
+            {prompt:'Ask for more information.'},
+            {prompt:'Move toward the nearest safe position.'},
+            {prompt:'Pause and observe what happens.'}
         ];
+    },
+    cleanChoice(value){
+        let t=String(value??'').trim();
+        if(!t)return '';
+        // Small models often append an italicized explanation after a bold action.
+        // Keep only the action the user actually chooses, not its interpreted intent.
+        t=t.replace(/^\s*(?:\*{1,2})?(?:option\s*)?\d+[.)]\s*(?:\*{1,2})?\s*/i,'').replace(/^\s*[-•]\s+/u,'').replace(/^\s*action\s*:\s*/i,'');
+        const italicTail=t.match(/\*{2}\s*(?:[—–-]\s*)?\*\s*(?=\S)/u);
+        if(italicTail&&italicTail.index>1)t=t.slice(0,italicTail.index);
+        const separator=t.match(/\s+[—–-]\s+(?=\*|[a-z])/u);
+        if(separator&&separator.index>5&&t.slice(0,separator.index).trim().split(/\s+/u).length>=3&&!/^["“]/u.test(t))t=t.slice(0,separator.index);
+        t=t.replace(/\s*(?:\*{1,2}|_)\s*(?:This (?:is|would|will)|A (?:defensive|cautious|methodical|curious|careful|protective)|The intention is|Hoping to)\b[\s\S]*$/i,'');
+        t=t.replace(/\*{1,3}|_{2,3}|`{1,3}/g,'').trim().replace(/\s+[—–-]\s*$/u,'').replace(/\s+/gu,' ').trim();
+        // Keep the first complete action, discard a second sentence of commentary.
+        const first=t.match(/^(.+?[.!?][”"’']*)(?:\s+(?:This|That|It feels|A (?:defensive|cautious|methodical|curious|careful|protective)|I hope|I want|My intention|The goal|The idea)\b)/iu);
+        if(first)t=first[1];
+        // Never clip at a character limit (that produced unfinished choices).
+        // If a model returns rambling text, use a complete first short sentence or discard it.
+        const words=t.match(/\S+/gu)||[];
+        if(words.length>28||t.length>240){
+            const short=t.match(/^(.{8,220}?[.!?][”"’']*)(?=\s|$)/u);
+            if(!short||short[1].split(/\s+/u).length>28)return '';
+            t=short[1].trim();
+        }
+        if(t.length<3||/[,:;—–-]$/u.test(t)||/\b(?:the|a|an|to|of|and|or|but|with|for|in|on|at|as|by|my|your|their|because|while|if|hoping)\s*$/iu.test(t))return '';
+        return t;
     },
     normalize(value){
         const arr=Array.isArray(value)?value:Array.isArray(value?.options)?value.options:Array.isArray(value?.choices)?value.choices:[];
         const seen=new Set(),out=[];
         for(const item of arr){
-            const action=typeof item==='string'?item:(item?.prompt||item?.action||item?.text||item?.description||item?.label);
+            const action=typeof item==='string'?item:(item?.action||item?.prompt||item?.text||item?.label);
             if(typeof action!=='string')continue;
-            const prompt=action.replace(/^\s*(?:[-*]|\d+[.)])\s*/,'').trim().slice(0,220);
-            if(prompt.length<8||seen.has(prompt.toLowerCase()))continue;
-            seen.add(prompt.toLowerCase());
-            const label=typeof item==='object'&&typeof item.label==='string'?item.label.trim().slice(0,60):'';
-            out.push({label:label&&label!==prompt?label:'',prompt});
+            const prompt=this.cleanChoice(action),key=prompt.toLowerCase().replace(/[.!?]+$/u,'');
+            if(!prompt||seen.has(key))continue;
+            seen.add(key);out.push({prompt});
             if(out.length===4)break;
         }
         return out;
     },
-    parseChoices(raw){
+    parseChoices(raw,truncated=false){
         let text=String(raw||'').trim();
         try{const parsed=JSON.parse(text.replace(/^\s*```(?:json)?\s*/i,'').replace(/\s*```\s*$/g,''));const found=this.normalize(parsed);if(found.length>=2)return found;}catch{}
         try{const a=text.indexOf('['),b=text.lastIndexOf(']');if(a>=0&&b>a){const found=this.normalize(JSON.parse(text.slice(a,b+1)));if(found.length>=2)return found;}}catch{}
-        // Gemma and other small models frequently output numbered lines instead of JSON.
-        const lines=text.split(/\r?\n/).map(x=>x.match(/^\s*(?:\d+[.)]|[-*])\s+(.+)$/)).filter(Boolean).map(m=>m[1].replace(/^\*\*|\*\*$/g,'').trim());
-        const first=this.normalize(lines);if(first.length>=2)return first;
-        const inline=[...text.matchAll(/(?:^|\s)[1-4][.)]\s+(.+?)(?=\s+[1-4][.)]\s|$)/gs)].map(m=>m[1].trim());
-        return this.normalize(inline);
+        // Both multiline and compact numbered lists, plus bullet-list fallback.
+        const numbered=[...text.matchAll(/(?:^|\s)(?:\*{1,2})?[1-4][.)]\s*(?:\*{1,2})?\s+([\s\S]+?)(?=\s+(?:\*{1,2})?[1-4][.)]\s|$)/gu)].map(m=>m[1].trim());
+        let lines=numbered.length>=2?numbered:text.split(/\r?\n/).map(x=>x.match(/^\s*(?:[-•]|\*(?!\*))\s+(.+)$/u)).filter(Boolean).map(m=>m[1].trim());
+        if(truncated&&lines.length&&!/[.!?][”"’'*)]*\s*$/u.test(lines.at(-1)))lines.pop();
+        return this.normalize(lines);
     },
     choicePrompt(state,last){
         const char=(state.characters||[]).find(c=>c.is_user);
-        const prior=(state.chat_history||[]).filter(m=>m?.type==='chat'&&!m.isHidden&&(!m.exclusive_to_char_id||m.exclusive_to_char_id===char?.id)).slice(-3,-1).map(m=>String(m.content||'').slice(-400)).join('\n');
-        return 'Suggest four distinct, plausible next actions for '+(char?.name||'the player')+' in the original interactive story. Each option must be a short first-person action or dialogue, 8–20 words, with a different approach. Use the latest scene details. Do not narrate outcomes, decide the player action, or include explanation. Output exactly four numbered lines (1. … 2. … 3. … 4. …).\nEarlier context:\n'+prior+'\nLatest scene:\n'+String(last.content||'').slice(-1800)+'\nFour choices:';
+        const prior=(state.chat_history||[]).filter(m=>m?.type==='chat'&&!m.isHidden&&m.character_id===char?.id&&!m.exclusive_to_char_id).slice(-3).map(m=>String(m.content||'').slice(0,180)).join('\n');
+        return 'Suggest four distinct, plausible next actions for '+(char?.name||'the player')+' in the original interactive story. Each option is ONLY a direct action or spoken line, 6–14 words, based on the newest event. Never include a category, label, Markdown, rationale, intention, feelings, explanation or outcome. Do not repeat a completed action. Output exactly four numbered lines (1. … 2. … 3. … 4. …).\nCompleted player actions (do not repeat):\n'+prior+'\nLatest scene ending:\n'+String(last.content||'').slice(-1800)+'\nFour choices:';
     },
     renderChoices(controller,key,options,status){
         const container=document.getElementById('response-options-container');if(!container)return;
@@ -173,7 +197,6 @@ const ReaderFlow = {
             const button=document.createElement('button');button.type='button';button.className='reader-choice-card';
             const number=document.createElement('span');number.className='reader-choice-number';number.textContent=String(i+1);
             const action=document.createElement('span');action.className='reader-choice-text';
-            if(opt.label){const title=document.createElement('strong');title.textContent=opt.label;action.append(title);}
             const prompt=document.createElement('span');prompt.textContent=opt.prompt;action.append(prompt);
             button.append(number,action);button.addEventListener('click',()=>this.submitAction(opt.prompt,key));list.append(button);
         });
@@ -191,14 +214,18 @@ const ReaderFlow = {
         const input=document.getElementById('reader-custom-action');
         if(input)this.submitAction(input.value,this.choiceState?.key);
     },
-    submitAction(action,key){
-        const controller=NarrativeController,state=ReactiveStore.state,last=this.lastAI(controller,state);
+    async submitAction(action,key){
+        const controller=NarrativeController,state=ReactiveStore.state;
         const text=String(action||'').trim();
-        if(!text||!last||!key||key!==this.key(state,last)||controller.RUNTIME.activeRequestAbortController)return;
-        const input=document.getElementById('chat-input');if(!input)return;
-        // Cancel pending suggestion generation before the story generation starts.
-        controller._clearResponseOptions();
-        input.value=text;controller.sendMessage();
+        const valid=()=>{const last=this.lastAI(controller,ReactiveStore.state);return ReactiveStore.state===state&&last&&key&&key===this.key(state,last);};
+        if(!text||!valid()||this.submitting)return;
+        this.submitting=true;
+        try{
+            for(let i=0;i<35&&controller.RUNTIME.activeRequestAbortController&&valid();i++)await new Promise(r=>setTimeout(r,80));
+            if(!valid()||controller.RUNTIME.activeRequestAbortController)return;
+            const input=document.getElementById('chat-input');if(!input)return;
+            controller._clearResponseOptions();input.value=text;controller.sendMessage();
+        }finally{this.submitting=false;}
     },
     async requestChoices(controller){
         const state=ReactiveStore.state,last=this.lastAI(controller,state);
@@ -219,13 +246,13 @@ const ReaderFlow = {
             for(let i=0;i<35&&controller.RUNTIME.activeRequestAbortController&&valid();i++)await new Promise(r=>setTimeout(r,80));
             if(!valid())return false;
             if(controller.RUNTIME.activeRequestAbortController)throw Error('Reader busy');
-            const result=await APIService.callAI(this.choicePrompt(state,last),false,job.signal,true,{max_tokens:192,skipCharacterStops:true,readerAuxiliary:true,timeoutMs:45000});
+            const result=await APIService.callAI(this.choicePrompt(state,last),false,job.signal,true,{returnMeta:true,max_tokens:192,skipCharacterStops:true,readerAuxiliary:true,timeoutMs:45000});
             if(!valid())return false;
-            let choices=this.parseChoices(typeof result==='string'?result:result?.text);
+            let choices=this.parseChoices(typeof result==='string'?result:result?.text,result?.finishReason==='length');
             if(choices.length<2)throw Error('No usable choices');
             // Keep useful alternatives even when a small model returns fewer than four.
             const partial=choices.length<4;
-            if(partial)choices=choices.concat(this.fallbacks().slice(0,4-choices.length));
+            if(partial)choices=this.normalize([...choices,...this.fallbacks()]);
             if(this.choiceCache.size>=12)this.choiceCache.delete(this.choiceCache.keys().next().value);
             this.choiceCache.set(key,choices);
             this.choiceState.options=choices;
