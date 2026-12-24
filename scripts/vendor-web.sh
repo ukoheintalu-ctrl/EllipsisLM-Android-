@@ -75,3 +75,7 @@ node ../../../../tests/reader-flow.test.cjs index.html
 # Independent agents, local inference scheduler, and context tool compatibility.
 python3 ../../../../scripts/agent-optimize.py index.html
 node ../../../../tests/agents.test.cjs index.html
+
+# Generation settings and master orchestration across all Android profiles.
+python3 ../../../../scripts/generation-optimize.py index.html
+node ../../../../tests/generation.test.cjs index.html
