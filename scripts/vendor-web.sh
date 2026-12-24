@@ -92,3 +92,7 @@ node ../../../../tests/story-progression.test.cjs index.html
 # Offline story toolbox: search, pinned facts, guided retry, checkpoint copies.
 python3 ../../../../scripts/reader-desk-optimize.py index.html
 node ../../../../tests/reader-desk.test.cjs index.html
+
+# Final original graphite UI theme; all generation and data patches precede it.
+python3 ../../../../scripts/graphite-theme.py index.html
+node ../../../../tests/graphite-theme.test.cjs index.html
