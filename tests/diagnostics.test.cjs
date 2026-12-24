@@ -9,7 +9,7 @@ const source=fs.readFileSync(path.join(dir,'diagnostics.js'),'utf8');
 assert(!/https?:\/\/(?!127\.0\.0\.1:5001)/.test(source),'diagnostics must use only loopback');
 const listeners={},storage=new Map(),fixture={storyId:'PRIVATE_STORY_ID',narrativeId:'PRIVATE_NARRATIVE_ID',apiProvider:'koboldcpp',responseLength:'long',responseStyle:'prose',koboldcpp_context_size:4096,enableResponseOptions:true,enableStats:true,system_prompt:'SECRET_PROMPT',koboldcpp_model:'/private/model.gguf',openRouterKey:'SECRET_KEY',chat_history:[{content:'PRIVATE_CHAT'}]};
 const frozen=JSON.stringify(fixture),g={mobilePerformance:'balanced',readerMaxTokens:768,finishStorySentences:true};
-const ctx=vm.createContext({console,Map,Set,WeakMap,Date,JSON,Math,Promise,setTimeout,clearTimeout,AbortController,DOMException,URL,TextEncoder,TextDecoder,ReadableStream,Response,performance,navigator:{userAgent:'Mozilla/5.0 (Android 15; PRIVATE_DEVICE_NAME) Chrome/133.0',hardwareConcurrency:8,deviceMemory:4},document:{querySelectorAll:()=>[{}]},StateManager:{getState:()=>fixture,data:{globalSettings:g}},UIManager:{RUNTIME:{}},NarrativeController:{RUNTIME:{}},localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)},window:{addEventListener:(k,fn)=>listeners[k]=fn,EllipsisNative:{},innerWidth:390,innerHeight:800,devicePixelRatio:2}});
+const ctx=vm.createContext({console,Map,Set,WeakMap,Date,JSON,Math,Promise,setTimeout,clearTimeout,AbortController,DOMException,URL,TextEncoder,TextDecoder,ReadableStream,Response,performance,navigator:{userAgent:'Mozilla/5.0 (Android 15; PRIVATE_DEVICE_NAME) Chrome/133.0',hardwareConcurrency:8,deviceMemory:4},document:{querySelectorAll:()=>[{}]},StateManager:{getState:()=>fixture,data:{globalSettings:g}},UIManager:{RUNTIME:{}},NarrativeController:{RUNTIME:{}},localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)},window:{addEventListener:(k,fn)=>listeners[k]=fn,EllipsisNative:{},innerWidth:390,innerHeight:800,devicePixelRatio:2,location:{href:'https://appassets.androidplatform.net/assets/index.html',origin:'https://appassets.androidplatform.net'}}});
 for(const f of ['mobile-edition.js','reader-flow.js','mobile-agents.js','generation-options.js','story-memory.js','reader-desk.js'])vm.runInContext(fs.readFileSync(path.join(dir,f),'utf8'),ctx);
 const repair=html.match(/repairTextEncoding\(text\) \{[\s\S]*?\n            \},/);
 assert(repair);vm.runInContext('const UTILITY={'+repair[0]+'};',ctx);
@@ -30,7 +30,7 @@ ctx.fetch=async (url,options)=>{
     return new Response(new ReadableStream({start(c){for(let i=0;i<bytes.length;i+=7)c.enqueue(bytes.slice(i,i+7));c.close();}}),{headers:{'content-type':'text/event-stream'}});
 };
 (async()=>{
-    assert.equal(D.checkAgents().metrics.generationCombinations,3840);
+    assert.equal(D.checkAgents().metrics.generationCombinations,3840);assert.equal(D.checkContext().status,'pass');fixture.koboldcpp_context_size=53248;assert.equal(D.checkContext().status,'warn');assert.equal(D.checkContext().metrics.appContextCeiling,16384);fixture.koboldcpp_context_size=4096;
     assert.equal(D.checkText().status,'pass');assert.equal(D.checkChoices().status,'pass');assert.equal(D.checkProgression().status,'pass');
     console.log('PASS: 256 agent combinations, 3,840 length/style combinations, narrative advancement, completion, encoding and actual choice parser.');
     const quick=await D.checkMemory(false,new AbortController().signal);assert.equal(quick.metrics.messages,150);
@@ -47,21 +47,21 @@ ctx.fetch=async (url,options)=>{
     const cancel=new AbortController();const pending=D.generate('private','Synthetic',128,cancel.signal,(_,_o)=>new Promise((resolve,reject)=>_o.signal.addEventListener('abort',()=>reject(new DOMException('Aborted','AbortError')),{once:true})));cancel.abort();await assert.rejects(pending,e=>e.name==='AbortError');
     console.log('PASS: local streaming split chunks, JSON fallback, server-reported and estimated token metrics, HTTP errors, empty output and cancellation.');
     // User data and state never enter report; capture a real scheduler call outcome.
-    await M.dispatch({callAI:async()=>({text:'SECRET_GENERATED_TEXT'})},'SECRET_PROMPT',false,null,false,{mobileAgent:'choices'});
+    M.busy=true;const queued=M.dispatch({callAI:async()=>{await new Promise(r=>setTimeout(r,15));return {text:'SECRET_GENERATED_TEXT'};}},'SECRET_PROMPT',false,null,false,{mobileAgent:'choices'});await new Promise(r=>setTimeout(r,25));M.busy=false;M.schedule();await queued;
     listeners.error({error:{name:'TypeError',message:'SECRET_ERROR_TEXT'},filename:'https://PRIVATE_URL/index.html',lineno:321,colno:10,target:ctx.window});
-    listeners.unhandledrejection({reason:{name:'Error',message:'SECRET_ERROR_TEXT',stack:'Error: SECRET_ERROR_TEXT\n at mystery (https://PRIVATE_URL/story-memory.js:42:11)'}});
+    listeners.unhandledrejection({reason:{name:'Error',message:'SECRET_ERROR_TEXT',stack:'Error: SECRET_ERROR_TEXT\n at mystery (https://PRIVATE_URL/story-memory.js:42:11)'}});listeners.error({target:{tagName:'LINK',rel:'stylesheet',href:'https://PRIVATE_URL/SECRET_CSS'}});
     await D.run('quick');
-    let report=D.report();assert.equal(report.testRun.state,'completed');assert.equal(report.testRun.results.length,8);
+    let report=D.report();assert.equal(report.testRun.state,'completed');assert.equal(report.testRun.results.length,9);
     assert.equal(report.testRun.results.find(x=>x.id==='connection').status,'pass');
     assert.equal(report.testRun.results.find(x=>x.id==='storage').status,'warn'); // Node has no real IndexedDB.
-    assert.equal(report.runtimeSinceWebViewOpen.requestTimings.at(-1).agent,'choices');
-    assert.equal(report.runtimeSinceWebViewOpen.errorCategories.length,2);assert.equal(report.runtimeSinceWebViewOpen.errorCategories[0].component,'index.html');assert.equal(report.runtimeSinceWebViewOpen.errorCategories[0].line,321);assert.equal(report.runtimeSinceWebViewOpen.errorCategories[1].component,'story-memory.js');assert.equal(report.runtimeSinceWebViewOpen.errorCategories[1].line,42);
+    const timing=report.runtimeSinceWebViewOpen.requestTimings.at(-1);assert.equal(timing.agent,'choices');assert(timing.queueMs>=20);assert(timing.executionMs>=10);assert.equal(timing.promptCharacters,'SECRET_PROMPT'.length);assert.equal(timing.outputCharacters,'SECRET_GENERATED_TEXT'.length);assert.equal(timing.requestedMaxTokens,192);
+    assert.equal(report.runtimeSinceWebViewOpen.errorCategories.length,3);assert.equal(report.runtimeSinceWebViewOpen.errorCategories[0].component,'index.html');assert.equal(report.runtimeSinceWebViewOpen.errorCategories[0].line,321);assert.equal(report.runtimeSinceWebViewOpen.errorCategories[1].component,'story-memory.js');assert.equal(report.runtimeSinceWebViewOpen.errorCategories[1].line,42);assert.equal(report.runtimeSinceWebViewOpen.errorCategories[2].resourceTag,'LINK');assert.equal(report.runtimeSinceWebViewOpen.errorCategories[2].resourceOrigin,'remote');
     // Full suite with a mocked local model, preserving the real story and settings.
-    await D.run('full');report=D.report();assert.equal(report.testRun.state,'completed');assert.equal(report.testRun.results.length,10);
+    await D.run('full');report=D.report();assert.equal(report.testRun.state,'completed');assert.equal(report.testRun.results.length,11);
     for(const id of ['agents','text','choices','progression','memory','connection','benchmark','liveChoices'])assert.equal(report.testRun.results.find(x=>x.id===id).status,'pass',id);
     assert.equal(report.testRun.results.find(x=>x.id==='liveChoices').metrics.validChoices,4);
     assert.equal(M.busy,false);assert.equal(JSON.stringify(fixture),frozen);
-    for(const secret of ['PRIVATE_STORY_ID','PRIVATE_NARRATIVE_ID','SECRET_PROMPT','SECRET_KEY','PRIVATE_CHAT','SECRET_GENERATED_TEXT','SECRET_ERROR_TEXT','SECRET_MODEL','PRIVATE_DEVICE_NAME','PRIVATE_URL','/private/model.gguf','The traveler checks'])assert(!JSON.stringify(report).includes(secret),secret);
+    for(const secret of ['PRIVATE_STORY_ID','PRIVATE_NARRATIVE_ID','SECRET_PROMPT','SECRET_KEY','PRIVATE_CHAT','SECRET_GENERATED_TEXT','SECRET_ERROR_TEXT','SECRET_MODEL','PRIVATE_DEVICE_NAME','PRIVATE_URL','SECRET_CSS','/private/model.gguf','The traveler checks'])assert(!JSON.stringify(report).includes(secret),secret);
     assert(storage.size===1);
     console.log('PASS: quick/full orchestration, mock local model connection and choices, privacy redaction, session metrics, persisted report, unchanged story and scheduler released.');
     M.busy=true;await D.run('quick');assert.equal(D.report().testRun.results.at(-1).status,'skip');assert.equal(M.busy,true);M.busy=false;
