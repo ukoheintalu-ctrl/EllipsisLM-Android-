@@ -42,6 +42,7 @@ public final class MainActivity extends Activity {
     private static final int PICK = 42, SAVE = 43;
     private static final long MAX_EXPORT = 128L * 1024 * 1024;
     private WebView web;
+    private StoryMemoryStore storyMemory;
     private ValueCallback<Uri[]> choose;
     private TextToSpeech tts;
     private boolean voiceReady;
@@ -55,6 +56,8 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        storyMemory = new StoryMemoryStore(this);
+        try { storyMemory.ensureFolder(); } catch(IOException e) { toast("Story memory folder unavailable; chat history remains available."); }
         web = new WebView(this);
         web.setBackgroundColor(0xff111827);
         setContentView(web);
@@ -147,6 +150,22 @@ public final class MainActivity extends Activity {
                             publicHubGet(json.getString("url"),reply,id,false); break;
                         case "worldGet":
                             publicHubGet(json.getString("url"),reply,id,true); break;
+                        case "storyMemoryInit":
+                        case "storyMemoryDeleteStory":
+                        case "storyMemoryRead":
+                        case "storyMemoryWrite":
+                        case "storyMemoryDelete":
+                        case "storyMemoryClear":
+                            final String memoryId=id;
+                            storyMemory.executor.execute(() -> {
+                                try {
+                                    final String detail=storyMemory.handle(json);
+                                    runOnUiThread(() -> response(reply,memoryId,true,detail));
+                                } catch(Exception e) {
+                                    runOnUiThread(() -> response(reply,memoryId,false,e.getMessage()==null?"Story memory operation failed.":e.getMessage()));
+                                }
+                            });
+                            break;
                         case "kobold":
                             localRequest(json,reply,id); break;
                         case "koboldAbort":
@@ -286,6 +305,7 @@ public final class MainActivity extends Activity {
         if (!(path.equals("/v1/models") && method.equals("GET")) &&
             !(path.equals("/v1/chat/completions") && method.equals("POST")) &&
             !(path.equals("/api/extra/abort") && method.equals("POST")) &&
+            !(path.equals("/api/extra/tokencount") && method.equals("POST")) &&
             !(path.equals("/api/v1/model") && method.equals("GET")))
             throw new IOException("Only local KoboldCPP text inference is permitted.");
         final String body=json.optString("body","");
@@ -451,6 +471,7 @@ public final class MainActivity extends Activity {
             .setNegativeButton("Stay",null).setPositiveButton("Close",(d,w)->finish()).show();
     }
     @Override protected void onDestroy() {
+        if(storyMemory!=null) storyMemory.close();
         for (HttpURLConnection conn : localCalls.values()) conn.disconnect();
         localCalls.clear();
         if (tts != null) { tts.stop(); tts.shutdown(); }
