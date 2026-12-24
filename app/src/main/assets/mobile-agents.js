@@ -1,8 +1,8 @@
 /* Local inference scheduler: independent opt-in agents, one Kobold request at a time. */
 const MobileAgents = {
-    queue: [], busy: false, periodic: new Map(),
+    queue: [], busy: false, periodic: new Map(), periodicRunning:new Set(), active:null, diagnosticPending:false, diagnosticLock:false, holdUntil:0, deferredCount:0,
     state() { return StateManager.getState(); },
-    key(s=this.state()) { return String(s?.storyId||'')+':'+String(s?.narrativeId||''); },
+    key(s=this.state()) { return String(s?.storyId||s?.id||'')+':'+String(s?.narrativeId||''); },
     flags(s) { return {analysis:s.enableAnalysis!==false,stats:s.enableStats===true,journal:s.enableJournal!==false,knowledge:s.enableAutoStaticKnowledge!==false,persona:s.enableLivingPersona===true,choices:s.enableResponseOptions===true,text:s.enableTextMode!==false,director:s.swarmMode===true}; },
     enabled(s,agent) { const f=this.flags(s); return agent==='turnAnalysis' ? f.analysis||f.stats||f.journal : agent==='event'?GenerationOptions.chance(s.event_master_probability)>0:agent==='visual'||agent==='visualManual'?GenerationOptions.visualEnabled(s,agent==='visualManual'):!agent || f[agent]!==false; },
     current(key,agent) { const s=this.state(); return !!s && this.key(s)===key && this.enabled(s,agent); },
@@ -18,31 +18,86 @@ const MobileAgents = {
             Diagnostics.recordRequest({agent:j.agent,outcome,elapsedMs:elapsed,queueMs:queue,executionMs:started===null?0:Math.max(0,elapsed-queue),promptCharacters:chars,outputCharacters:output,requestedMaxTokens:Number(options?.max_tokens)||null});
         }catch{/* Observability must not affect a story request. */}
     },
+    serverContexts:new Map(),
+    contextOrigin(s){try{return new URL(s?.koboldcpp_url||'http://127.0.0.1:5001').origin;}catch{return '';}},
+    setServerContext(s,n){if(Number.isInteger(n)&&n>=1024&&n<=1048576)this.serverContexts.set(this.contextOrigin(s),{value:n,until:Date.now()+60000});},
+    contextLimit(s){
+        const configured=Math.max(1024,Math.min(16384,Number(s?.koboldcpp_context_size)||4096));
+        const known=this.serverContexts.get(this.contextOrigin(s));return known?.until>Date.now()&&known.value?Math.min(configured,known.value):configured;
+    },
+    async refreshContext(s,signal){
+        const origin=this.contextOrigin(s),known=this.serverContexts.get(origin);
+        if(!origin||known?.until>Date.now()||typeof fetch!=='function')return;
+        const controller=new AbortController(),cancel=()=>controller.abort(),timer=setTimeout(cancel,1800);
+        signal?.addEventListener('abort',cancel,{once:true});if(signal?.aborted)cancel();
+        try{const res=await fetch(origin+'/api/extra/true_max_context_length',{signal:controller.signal});if(res.ok){const data=await res.json(),n=Number(data?.value);if(Number.isInteger(n)&&n>=1024&&n<=1048576){this.setServerContext(s,n);return;}}}catch{}finally{clearTimeout(timer);signal?.removeEventListener('abort',cancel);}
+        this.serverContexts.set(origin,{value:null,until:Date.now()+60000});
+    },
+    priority(agent){return !agent||['text','director','event','eventManual','visualManual'].includes(agent)?0:agent==='choices'?1:2;},
+    storyActive(){
+        try{return !!(typeof NarrativeController!=='undefined'&&NarrativeController.RUNTIME?.activeRequestAbortController||typeof UIManager!=='undefined'&&UIManager.RUNTIME?.streamingInterval);}catch{return false;}
+    },
+    pauseBackground(){
+        if(this.active&&this.priority(this.active.job.agent)===2&&!this.active.controller.signal.aborted){
+            this.active.preempted=true;this.active.controller.abort();
+        }
+    },
+    noteInteraction(){this.holdUntil=Math.max(this.holdUntil,this.clock()+1800);this.pauseBackground();this.schedule();},
+    snapshot(){return {queued:this.queue.length,foregroundQueued:this.queue.filter(j=>this.priority(j.agent)<2).length,activeAgent:this.active?.job.agent|| (this.busy?'story':null),diagnosticPending:this.diagnosticPending,diagnosticLock:this.diagnosticLock,deferredCount:this.deferredCount};},
+    async reserveDiagnostics(signal,onWait=()=>{},timeoutMs=240000){
+        if(this.diagnosticPending||this.diagnosticLock)throw Error('Diagnostics already reserved');
+        this.diagnosticPending=true;this.pauseBackground();this.schedule();
+        const started=this.clock();
+        try{
+            while(this.busy||this.storyActive()||this.queue.some(j=>this.priority(j.agent)<2)){
+                if(signal?.aborted)throw new DOMException('Cancelled','AbortError');
+                if(this.clock()-started>=timeoutMs)throw new DOMException('Waiting for current story timed out','TimeoutError');
+                onWait(Math.round((this.clock()-started)/1000));
+                await new Promise(r=>setTimeout(r,150));
+            }
+            if(signal?.aborted)throw new DOMException('Cancelled','AbortError');
+            this.diagnosticLock=true;this.diagnosticPending=false;
+            return ()=>{this.diagnosticLock=false;this.holdUntil=Math.max(this.holdUntil,this.clock()+1200);this.schedule();};
+        }catch(e){this.diagnosticPending=false;this.schedule();throw e;}
+    },
     dispatch(api,prompt,json,signal,silent,options={}) {
         const key=this.key(), agent=options.mobileAgent;
+        if(this.priority(agent)<2)this.noteInteraction();
         return new Promise((resolve,reject)=>{
             this.queue.push({api,prompt,json,signal,silent,options,key,agent,resolve,reject,queuedAt:this.clock()});
             this.schedule();
         });
     },
-    scheduled:false,
-    schedule() {
-        if(this.busy||this.scheduled)return;
+    scheduled:false,timer:null,
+    schedule(delay=0) {
+        if(this.busy||this.diagnosticLock)return;
+        if(this.scheduled){
+            if(delay>0)return;
+            clearTimeout(this.timer);
+        }
         this.scheduled=true;
-        setTimeout(()=>{this.scheduled=false;this.drain();},0);
+        this.timer=setTimeout(()=>{this.scheduled=false;this.timer=null;this.drain();},delay);
     },
     async drain() {
-        if(this.busy||!this.queue.length)return;
-        // A foreground request or a player's direct text takes priority over background agents.
-        const priority=j=>!j.agent||j.agent==='text'||j.agent==='director'||j.agent==='event'||j.agent==='eventManual'?0:j.agent==='choices'?1:2;
-        let ix=0; for(let i=1;i<this.queue.length;i++)if(priority(this.queue[i])<priority(this.queue[ix]))ix=i;
-        const j=this.queue.splice(ix,1)[0];
+        if(this.busy||this.diagnosticLock||!this.queue.length)return;
+        // Remove cancelled/stale queued callers, including disabled settings.
         const abort=()=>new DOMException('Request cancelled','AbortError');
-        if(j.signal?.aborted||!this.current(j.key,j.agent)){this.recordTiming(j,null,'cancelled',j.options);j.reject(abort());this.schedule();return;}
+        for(let i=this.queue.length-1;i>=0;i--){
+            const j=this.queue[i];if(j.signal?.aborted||!this.current(j.key,j.agent)){
+                this.queue.splice(i,1);this.recordTiming(j,null,'cancelled',j.options);j.reject(abort());
+            }
+        }
+        if(!this.queue.length)return;
+        let ix=0;for(let i=1;i<this.queue.length;i++)if(this.priority(this.queue[i].agent)<this.priority(this.queue[ix].agent))ix=i;
+        const candidate=this.queue[ix];
+        if(this.priority(candidate.agent)===2&&(this.diagnosticPending||this.storyActive()||this.clock()<this.holdUntil)){this.schedule(250);return;}
+        const j=this.queue.splice(ix,1)[0];
         this.busy=true;
-        const started=this.clock();let opts=j.options;
+        const started=this.clock(),controller=new AbortController();let opts=j.options;
+        const active={job:j,controller,preempted:false};this.active=active;
+        const propagate=()=>controller.abort();if(j.signal?.aborted)controller.abort();else j.signal?.addEventListener('abort',propagate,{once:true});
         try {
-            const budgets={turnAnalysis:384,stats:768,journal:256,knowledge:384,persona:384,choices:192,text:256,event:192,eventManual:192,visual:192,visualManual:192,director:256};
+            const budgets={turnAnalysis:320,stats:768,journal:256,knowledge:320,persona:320,choices:192,text:256,event:192,eventManual:192,visual:192,visualManual:192,director:256};
             opts={...j.options,mobileSerialized:true};
             if(j.agent&&budgets[j.agent]){
                 opts.max_tokens=opts.max_tokens||budgets[j.agent];
@@ -50,10 +105,34 @@ const MobileAgents = {
                 opts.timeoutMs=opts.timeoutMs||90000;
                 opts.skipCharacterStops=true;
             }
-            const result=await j.api.callAI(j.prompt,j.json,j.signal,j.silent,opts);
-            if(j.signal?.aborted||!this.current(j.key,j.agent))throw abort();
+            const result=await j.api.callAI(j.prompt,j.json,controller.signal,j.silent,opts);
+            if(controller.signal.aborted||!this.current(j.key,j.agent))throw abort();
             this.recordTiming(j,started,'success',opts,result);j.resolve(result);
-        }catch(e){this.recordTiming(j,started,e?.name==='AbortError'?'cancelled':e?.name==='TimeoutError'?'timeout':e?.name==='TypeError'?'network-or-runtime':'error',opts);j.reject(e);}finally{this.busy=false;this.schedule();}
+        }catch(e){
+            if(active.preempted&&!j.signal?.aborted&&this.current(j.key,j.agent)){
+                // Pause rather than lose the optional update. Return it to the
+                // idle queue after the interactive turn (single active request).
+                this.recordTiming(j,started,'deferred',opts);this.deferredCount++;
+                j.queuedAt=this.clock();this.queue.push(j);
+                // Give the native HTTP cancellation time to close its stream.
+                await new Promise(r=>setTimeout(r,120));
+            }else{this.recordTiming(j,started,e?.name==='AbortError'?'cancelled':e?.name==='TimeoutError'?'timeout':e?.name==='TypeError'?'network-or-runtime':'error',opts);j.reject(e);}
+        }finally{
+            j.signal?.removeEventListener('abort',propagate);this.active=null;this.busy=false;
+            if(this.priority(j.agent)<2)this.holdUntil=Math.max(this.holdUntil,this.clock()+1800);
+            this.schedule();
+        }
+    },
+    compactText(value,max=2400){
+        const t=String(value||'').trim();if(t.length<=max)return t;
+        const gap="\n[earlier detail omitted]\n",head=Math.floor((max-gap.length)*.45),tail=max-gap.length-head;
+        return t.slice(0,head)+gap+t.slice(-tail);
+    },
+    relevantLore(entries,transcript,max=2400){
+        const words=new Set((String(transcript||'').toLowerCase().match(/[\p{L}\p{N}]{4,}/gu)||[]));
+        const ranked=(entries||[]).filter(e=>e?.content).map((e,i)=>({e,i,score:[...new Set((String(e.title||'')+' '+String(e.content||'').slice(0,1000)).toLowerCase().match(/[\p{L}\p{N}]{4,}/gu)||[])].filter(w=>words.has(w)).length})).sort((a,b)=>b.score-a.score||a.i-b.i);
+        let text='';for(const {e} of ranked){const block='Title: '+String(e.title||'').slice(0,100)+'\nContent: '+this.compactText(e.content,400)+'\n\n';if(text.length+block.length>max)continue;text+=block;}
+        return text.trim()||'No existing knowledge.';
     },
     journalContext(s) {
         if(!this.flags(s).journal)return '';
@@ -77,18 +156,25 @@ const MobileAgents = {
     async periodicUpdate(controller) {
         const state=this.state(),key=this.key(state),f=this.flags(state);
         if(!f.knowledge&&!f.journal)return;
-        const count=state.messageCounter||0;
-        if(!count||count%6!==0||this.periodic.get(key)===count)return;
+        const count=state.messageCounter||0,local=state.apiProvider==='koboldcpp';
+        if(!count||this.periodicRunning.has(key))return;
+        if(local?count-(this.periodic.get(key)||0)<6:count%6!==0||this.periodic.get(key)===count)return;
         const recent=this.publicMessages(state.chat_history).slice(-6);
         if(!recent.length)return;
-        this.periodic.set(key,count);
-        const snapshot=controller.createKnowledgeSnapshot(recent.map(m=>m.id));
-        const transcript=recent.map(m=>(ReactiveStore.getCharacter(m.character_id)?.name||'Character')+': '+m.content).join('\n');
-        if(f.knowledge) await controller.checkAutoStaticKnowledge(transcript);
-        if(this.current(key,'journal')&&f.journal)await controller.checkAutoJournal(transcript);
-        if(!this.current(key))return;
-        if(['static_entries','narrative_timeline','relationship_matrix','journal_entries'].some(k=>JSON.stringify(state[k]||[])!==JSON.stringify(snapshot.snapshot[k]||[]))){
-            state.knowledge_revisions=state.knowledge_revisions||[];state.knowledge_revisions.push(snapshot);ReactiveStore.forceSave();
-        }
+        // Start after a committed AI scene, never while the player's new action
+        // is being saved and foreground generation is about to begin.
+        const player=(state.characters||[]).find(c=>c.is_user);
+        if(local&&player&&recent.at(-1)?.character_id===player.id)return;
+        this.periodic.set(key,count);this.periodicRunning.add(key);
+        try{
+            const snapshot=controller.createKnowledgeSnapshot(recent.map(m=>m.id));
+            const transcript=recent.map(m=>(ReactiveStore.getCharacter(m.character_id)?.name||'Character')+': '+(local?this.compactText(m.content,600):m.content)).join('\n');
+            if(f.knowledge) await controller.checkAutoStaticKnowledge(transcript);
+            if(this.current(key,'journal')&&f.journal)await controller.checkAutoJournal(transcript);
+            if(!this.current(key))return;
+            if(['static_entries','narrative_timeline','relationship_matrix','journal_entries'].some(k=>JSON.stringify(state[k]||[])!==JSON.stringify(snapshot.snapshot[k]||[]))){
+                state.knowledge_revisions=state.knowledge_revisions||[];state.knowledge_revisions.push(snapshot);ReactiveStore.forceSave();
+            }
+        }finally{this.periodicRunning.delete(key);}
     }
 };
