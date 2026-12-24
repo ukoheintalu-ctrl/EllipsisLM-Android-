@@ -197,10 +197,16 @@ const StoryMemory = {
         const start=left, part=f=>Math.floor(start*f);
         // Preserve the main instruction, current actor, enabled event/director
         // cues and latest resolved scene independently of the size of static lore.
+        const rewrite=typeof ReaderDesk!=='undefined'?ReaderDesk.guidance(s):'';
+        // Explicit revision advice is transient, never a new player action.
+        add('system','REVISE THIS RESPONSE ONLY',rewrite,Math.min(part(.22),1400),true);
         add('system','STORY INSTRUCTIONS',c.system_prompt,part(.13));
         add('cast','ACTING CHARACTER',actor+'\n'+(s.evolved_characters?.[char.id]||char.description||''),part(.10));
         add('system','DIRECTOR / EVENT', [meta.extra?.directive,c.customInstruction,c.event_master_prompt,meta.extra?.objective,meta.extra?.thoughts].filter(Boolean).join('\n'),part(.10));
         add('history','LAST RESOLVED SCENE (PAST; continue AFTER this)',(narrating?this.externalPerspective(this.sceneTail(priorAI?.content,Math.min(part(.32),retry?750:1700))):this.sceneTail(priorAI?.content,Math.min(part(.32),retry?750:1700))),Math.min(part(.32),1700));
+        // The user controls these long-term facts. Keep the full text in the save;
+        // the model receives a balanced excerpt within its existing context budget.
+        add('memory','PINNED PLOT FACTS (author supplied)',s.reader_pins,Math.min(part(.17),1800),true);
         const rec=meta.renderRecord||(meta.renderRecord=this.record(meta)), pendingKey=pending?this.identity(pending):null, priorKey=priorAI?this.identity(priorAI):null, prior=rec.entries.filter(e=>e.key!==pendingKey&&e.key!==priorKey);
         const q=this.words(action+' '+this.sceneTail(priorAI?.content,800));
         const actionWords=this.words(action),recall=actionWords.size?actionWords:q;
@@ -321,8 +327,9 @@ const StoryMemory = {
             const max=state.apiProvider==='koboldcpp'?Math.max(350,Math.min(3500,StoryMemory.budget(state,192)-720)):3500;
             const instruction='\nOutput ONLY four numbered short actions or spoken lines (6–14 words each). No labels, Markdown, explanations, intent, or outcomes. Do not repeat completed actions: '+StoryMemory.clip(recent.join(' | '),Math.floor(max*.14))+'\nFour actions:';
             const latest='\nLatest scene ending (use this, not the opening):\n'+StoryMemory.sceneTail(last?.content||'',Math.floor(max*.44));
-            const head=StoryMemory.clip(original,Math.max(100,max-latest.length-instruction.length));
-            return head+latest+instruction;
+            const pinned=typeof state.reader_pins==='string'&&state.reader_pins.trim()?'\nPinned plot facts: '+StoryMemory.excerpt(state.reader_pins,Math.floor(max*.12),last?.content||''):'';
+            const head=StoryMemory.clip(original,Math.max(100,max-latest.length-instruction.length-pinned.length));
+            return head+pinned+latest+instruction;
         };
     },
     exportActive(){
