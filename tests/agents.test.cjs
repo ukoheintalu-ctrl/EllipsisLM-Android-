@@ -3,7 +3,7 @@ const file=process.argv[2];const html=fs.readFileSync(file,'utf8'),dir=path.dirn
 const source=fs.readFileSync(path.join(dir,'mobile-agents.js'),'utf8');
 const mobile=fs.readFileSync(path.join(dir,'mobile-edition.js'),'utf8');
 let state, calls=[],updates=[],stats=[],move=[];
-const ctx=vm.createContext({console:{log(){},warn(){},error(){}},setTimeout,clearTimeout,DOMException,StateManager:{getState:()=>state,data:{globalSettings:{mobilePerformance:'fast'}}},ReactiveStore:{get state(){return state},getCharacter:id=>state.characters.find(c=>c.id===id),forceSave(){}},UTILITY:{stripThinking:x=>x,extractStructuredHeadings(){return {Emotion:'happy',Location:'Harbor',Stats:'Mira|Health|-5',Inventory:'Key|1',Quests:'start|Search|Find key',Relationships:'Mira|Trust|2'}},parseStatLine:()=>({charName:'Mira',name:'Health',delta:-5}),parseInventoryLine:()=>({name:'Key',delta:1}),parseQuestLine:()=>({title:'Search'}),parseRelationshipLine:()=>({charName:'Mira',changeVal:2})},APIService:{async callAI(p){calls.push(p);return 'mock'}},WorldController:{moveToLocation(...a){move.push(a)}},InventoryController:{applyJournalChanges(...a){updates.push(a)}}});
+const ctx=vm.createContext({console:{log(){},warn(){},error(){}},setTimeout,clearTimeout,AbortController,DOMException,StateManager:{getState:()=>state,data:{globalSettings:{mobilePerformance:'fast'}}},ReactiveStore:{get state(){return state},getCharacter:id=>state.characters.find(c=>c.id===id),forceSave(){}},UTILITY:{stripThinking:x=>x,extractStructuredHeadings(){return {Emotion:'happy',Location:'Harbor',Stats:'Mira|Health|-5',Inventory:'Key|1',Quests:'start|Search|Find key',Relationships:'Mira|Trust|2'}},parseStatLine:()=>({charName:'Mira',name:'Health',delta:-5}),parseInventoryLine:()=>({name:'Key',delta:1}),parseQuestLine:()=>({title:'Search'}),parseRelationshipLine:()=>({charName:'Mira',changeVal:2})},APIService:{async callAI(p){calls.push(p);return 'mock'}},WorldController:{moveToLocation(...a){move.push(a)}},InventoryController:{applyJournalChanges(...a){updates.push(a)}}});
 vm.runInContext(source+'\n'+mobile+'\nglobalThis.A=MobileAgents;globalThis.M=MobileEdition;',ctx);
 const A=ctx.A,M=ctx.M;
 function method(name){const start=html.indexOf('            '+name),end=html.indexOf('\n            },',start)+14;assert(start>=0&&end>start);return html.slice(start,end);}
@@ -59,7 +59,7 @@ function make(i){
  const story=A.dispatch(api,'story',false,null,false,{});
  state.enableLivingPersona=false;release();
  assert.deepEqual(await Promise.all([first,later,disabled,choice,story]),['first','later','AbortError','choice','story']);
- assert.equal(peak,1);assert.deepEqual(order,['first','story','choice','later']);
+ assert.equal(peak,1);assert.deepEqual(order,['first','story','choice','later','first']);
  assert(!html.includes('state.swarmMode && !MobileEdition.isFast(state)'));
  assert(!html.includes('state.enableLivingPersona && !MobileEdition.isFast(state)'));
  assert(html.includes('if(key===\'enableTextMode\'&&!state[key]&&TextModeController.isActive())'));
