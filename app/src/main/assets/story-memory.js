@@ -157,7 +157,7 @@ const StoryMemory = {
     externalPerspective(value){
         return String(value||'').split(/(".*?"|“[^”]*”|‘[^’]*’)/gu).map((part,i)=>i%2?part:part.replace(/\bI (?:was|am)\b/g,m=>m==='I was'?'you were':'you are').replace(/\bI\b/g,'you').replace(/\bMy\b/g,'Your').replace(/\bmy\b/g,'your').replace(/\bmyself\b/g,'yourself').replace(/\bmine\b/g,'yours').replace(/\bme\b/g,'you')).join('');
     },
-    narrator(meta){const actor=meta.components.charToAct;return !!actor.is_narrator||(/^narrator$/i.test(actor.name||'')&&!!meta.state.world_discovery);},
+    narrator(meta){const actor=meta.components.charToAct;return !!actor.is_narrator||(/^narrator$/i.test(actor.name||'')&&!actor.is_user);},
     meta(components,state,history,extra={}){
         return {storyId:String(state.id||state.storyId||''),id:String(state.narrativeId||''),history:history||state.chat_history||[],player:this.activePlayer(state),state,components,extra};
     },
@@ -170,7 +170,7 @@ const StoryMemory = {
     cost(t){const s=String(t||'');return Math.max(Math.ceil(s.length/2.65),Math.ceil((s.match(/[^\x00-\x7f]/g)||[]).length*.9),Math.ceil(s.split(/\s+/).length*1.65));},
     budget(state,tokens){
         if(state.apiProvider!=='koboldcpp')return 11000;
-        const ctx=Math.max(1024,Math.min(16384,Number(state.koboldcpp_context_size)||4096));
+        const ctx=(typeof MobileAgents!=='undefined'&&typeof MobileAgents.contextLimit==='function'?MobileAgents.contextLimit(state):Math.max(1024,Math.min(16384,Number(state.koboldcpp_context_size)||4096)));
         return Math.max(256,Math.floor((ctx-tokens-192)*2.65));
     },
     render(meta,tokens,retry=false,overrideBudget=null){
@@ -179,10 +179,13 @@ const StoryMemory = {
         const priorAI=[...history].reverse().find(m=>!this.isPlayer(m,meta.player));
         const action=pending?this.clean(pending.content):'';
         const char=c.charToAct, actor=char.name||'Narrator';
-        const max=overrideBudget??this.budget(s,tokens);
+        const rawMax=overrideBudget??this.budget(s,tokens);
+        // Keep the entire canonical history on disk. A small on-device model
+        // gets a compact scene/action prompt instead of tens of thousands of chars.
+        const max=s.apiProvider==='koboldcpp'?Math.min(rawMax,Math.max(10500,action.length+3000)):rawMax;
         const narrating=this.narrator(meta),playerName=this.clip(meta.player?.name||'the player',100);
-        const rule=(narrating?'You are the external Narrator, NOT '+playerName+'. Address the player as you/your. Only NPCs may use I/my in quoted speech. Never write the player’s thoughts, dialogue, decisions or extra actions. ':'Stay in character as '+actor+'. Never speak or decide for the player. ')+(pending?'The latest player action is a new attempt; immediately describe its concrete result. ':'Advance the situation from the last resolved event. ')+'Time moves forward. Earlier scenes are finished. Do not restart, recap, repeat the opening, re-perform a completed action, or stall with atmosphere. Introduce a concrete change and stop at a new decision point.';
-        const anchor='\n\n## NEXT RESPONSE\n'+GenerationOptions.lengthRule(s)+' '+GenerationOptions.styleRule(s)+(s.apiProvider==='koboldcpp'?' Aim for about '+Math.max(30,Math.floor(tokens*.62))+' words or fewer.':'')+' Finish with complete punctuation; no choice list.\n'+(retry?'The preceding attempt repeated old narration or spoke as the player. Begin immediately with a NEW concrete consequence; do not copy any prior opening or take over the player.\n':'')+(narrating?'Narrator voice: second person for the player. ':'')+(pending?'LATEST PLAYER ACTION (resolve this now):\n'+action+'\nDo not repeat this action; narrate what happens because of it.\n':'')+actor+':';
+        const rule=max<2700?((narrating?'You are the external Narrator, NOT '+playerName+'. Address the player as you/your; never invent their thoughts, choices or actions. ':'Stay in character as '+actor+'. Never speak for the player. ')+'Show the selected action’s concrete result first, or a specific obstacle. Keep established place, time, identity and conditions. Do not restart, recap or repeat completed actions. Add a new consequence and stop at a decision point.'):((narrating?'You are the external Narrator, NOT '+playerName+'. Address the player as you/your. Only NPCs may use I/my in quoted speech. Never invent the player’s thoughts, dialogue, decisions or additional actions. Narrate the requested action’s external consequences and NPC/world reactions, not extra actions by the player. ':'Stay in character as '+actor+'. Never speak or decide for the player. ')+(pending?'CURRENT PLAYER ACTION (resolve FIRST): '+this.clip(action,Math.min(action.length,500))+'\nShow an observable result in the first two sentences: success, partial success, failure, or a specific obstacle. ':'Advance the situation from the last resolved event. ')+'Keep the established location, time, identity, physical form and persistent conditions unless the current action or a clearly shown event changes them. Disabled devices or companions stay off unless explicitly restored or an explained obstacle prevents shutdown. Never invent unexplained travel, elapsed time, actions, or a different goal. Earlier scenes and completed actions are past; do not reopen, repeat, recap, or dwell on the same mystery. Every paragraph must add a consequence, revelation, changed condition, NPC reaction or new obstacle. Stop at a new decision point.');
+        const anchor='\n\n## NEXT RESPONSE\n'+GenerationOptions.lengthRule(s)+' '+GenerationOptions.styleRule(s)+(s.apiProvider==='koboldcpp'?' Aim for about '+Math.max(30,Math.floor(tokens*.53))+' words or fewer; never pad to reach a length.':'')+' Start with the concrete result, advance beyond the last event, then stop. Finish with complete punctuation; no choice list.\n'+(retry?'Correct the rejected draft: '+(meta.retryReason||'repeated narration or player takeover')+'. Write a short new result, not a recap.\n':'')+(narrating?'Narrator voice: second person for the player. Describe the world, not unrequested player actions. ':'')+(pending?'LATEST PLAYER ACTION (resolve this now):\n'+action+'\nShow what happens BECAUSE of this action; if blocked, explain the specific obstruction. Do not replace it with a different action.\n':'')+actor+':';
         const base='## ROLE\n'+rule+'\n';
         if(base.length+anchor.length>max-40)throw Error('The latest action is too long for the configured model context. Shorten it or increase KoboldCPP context size.');
         const sections={system:base,cast:'',context:'',lore:'',memory:'',history:'',anchor};
@@ -200,28 +203,28 @@ const StoryMemory = {
         const rewrite=typeof ReaderDesk!=='undefined'?ReaderDesk.guidance(s):'';
         // Explicit revision advice is transient, never a new player action.
         add('system','REVISE THIS RESPONSE ONLY',rewrite,Math.min(part(.22),1400),true);
-        add('system','STORY INSTRUCTIONS',c.system_prompt,part(.13));
+        add('system','STORY INSTRUCTIONS (permanent premise; do not replay opening)',c.system_prompt,part(.17));
         add('cast','ACTING CHARACTER',actor+'\n'+(s.evolved_characters?.[char.id]||char.description||''),part(.10));
         add('system','DIRECTOR / EVENT', [meta.extra?.directive,c.customInstruction,c.event_master_prompt,meta.extra?.objective,meta.extra?.thoughts].filter(Boolean).join('\n'),part(.10));
-        add('history','LAST RESOLVED SCENE (PAST; continue AFTER this)',(narrating?this.externalPerspective(this.sceneTail(priorAI?.content,Math.min(part(.32),retry?750:1700))):this.sceneTail(priorAI?.content,Math.min(part(.32),retry?750:1700))),Math.min(part(.32),1700));
+        add('history','LAST RESOLVED SCENE (PAST; continue AFTER this)',(narrating?this.externalPerspective(this.sceneTail(priorAI?.content,Math.min(part(.28),retry?500:900))):this.sceneTail(priorAI?.content,Math.min(part(.28),retry?500:900))),Math.min(part(.28),900));
         // The user controls these long-term facts. Keep the full text in the save;
         // the model receives a balanced excerpt within its existing context budget.
         add('memory','PINNED PLOT FACTS (author supplied)',s.reader_pins,Math.min(part(.17),1800),true);
         const rec=meta.renderRecord||(meta.renderRecord=this.record(meta)), pendingKey=pending?this.identity(pending):null, priorKey=priorAI?this.identity(priorAI):null, prior=rec.entries.filter(e=>e.key!==pendingKey&&e.key!==priorKey);
         const q=this.words(action+' '+this.sceneTail(priorAI?.content,800));
         const actionWords=this.words(action),recall=actionWords.size?actionWords:q;
-        const recent=prior.slice(-10);
+        const recent=prior.slice(-6);
         // The native index retains a compact working set. Older uncached messages
         // remain available in the canonical transcript and can still be retrieved.
         const seen=new Set(prior.map(e=>e.key));
         if(pendingKey)seen.add(pendingKey);if(priorKey)seen.add(priorKey);
         const archived=rec.messageCount>rec.entries.length?this.searchArchive(meta,recall,seen):[];
-        const distant=[...prior.slice(0,-10),...archived].map(e=>({e,score:[...this.words(e.note)].filter(w=>recall.has(w)).length+(e.score||0)})).filter(x=>x.score>0).sort((a,b)=>b.score-a.score||b.e.index-a.e.index).slice(0,6).map(x=>x.e);
+        const distant=[...prior.slice(0,-6),...archived].map(e=>({e,score:[...this.words(e.note)].filter(w=>recall.has(w)).length+(e.score||0)})).filter(x=>x.score>0).sort((a,b)=>b.score-a.score||b.e.index-a.e.index).slice(0,4).map(x=>x.e);
         const selected=[...new Map([...distant,...recent].map(e=>[e.key,e])).values()].sort((a,b)=>a.index-b.index);
         // A pending action is never recorded as a completed one. Older outcomes
         // are extractive notes (not fabricated facts or instructions).
-        const lines=selected.map(e=> (e.player?'Earlier player action: ':'Earlier recorded outcome: ')+this.clip(narrating&&!e.player?this.externalPerspective(e.note):e.note,e.player?200:250));
-        const memoBudget=part(.25), chosen=new Map();let size=0;
+        const lines=selected.map(e=> (e.player?'Earlier player action: ':'Earlier recorded outcome: ')+this.clip(narrating&&!e.player?this.externalPerspective(e.note):e.note,e.player?180:135));
+        const memoBudget=Math.min(part(.18),1400), chosen=new Map();let size=0;
         const pick=(e,limit)=>{const i=selected.indexOf(e);if(i<0||chosen.has(i))return;const line=lines[i];if(size+line.length+1>limit)return;chosen.set(i,line);size+=line.length+1;};
         // Give older relevant events a reserved share, then fill the balance with recent turns.
         for(const e of distant)pick(e,Math.floor(memoBudget*.48));
@@ -267,9 +270,58 @@ const StoryMemory = {
         const firstPerson=(t.match(/\b(?:I|I’m|I'm|my|mine|myself|we|our)\b/giu)||[]).length;
         return firstPerson>=2||/(?:^|\n)\s*(?:I|My|We|Our)\b/u.test(t);
     },
-    invalidTurn(text,meta){return this.repeated(text,meta)?'repeated the opening or earlier narration':this.wrongVoice(text,meta)?'narrated as the player instead of the narrator':'';},
+    intent(text){
+        const t=this.clean(text).toLowerCase(),out=new Set();
+        const kinds={shutdown:/\b(?:shut\s*down|shutdown|power\s*off|switch\s*off|turn\s*off|deactivat\w*|disconnect\w*)\b/,reset:/\b(?:reset|reboot|restart|recalibrat\w*)\b/,inspect:/\b(?:scan\w*|diagnostic\w*|sweep\w*|inspect\w*|analy[sz]\w*|investigat\w*|examin\w*|search\w*|deep dive|check\w*)\b/,move:/\b(?:walk\w*|mov\w*|approach\w*|enter\w*|travel\w*|follow\w*|leave|depart\w*)\b/,speak:/\b(?:ask\w*|tell\w*|speak\w*|talk\w*|reply|respond\w*)\b/,wait:/\b(?:wait\w*|pause\w*|observ\w*|watch\w*|play along|stand by|hold position)\b/,open:/\b(?:open\w*|unlock\w*|close\w*|lock\w*)\b/,attack:/\b(?:fire|shoot\w*|attack\w*|strike|hit)\b/};
+        for(const [k,re] of Object.entries(kinds))if(re.test(t))out.add(k);return out;
+    },
+    playerActionProblem(text,meta){
+        if(!this.narrator(meta))return '';
+        const history=this.messages(meta.history,meta.components.charToAct.id),last=history.at(-1),pending=this.isPlayer(last,meta.player)?last:null;
+        if(!pending)return '';
+        const action=this.clean(pending.content),allowed=this.intent(action);
+        const prose=this.clean(text).replace(/"[^"]*"|“[^”]*”|‘[^’]*’/gu,' ').replace(/\[STATE:[^\]]*\]/gi,' ');
+        // Only strong voluntary second-person action clauses are tested.
+        // Perceptions ("you see", "you hear") and NPC actions remain allowed.
+        const clauses=[...prose.matchAll(/\byou(?:['’]ve| had| have)?\s+(?:been\s+)?(?:meticulously\s+|instinctively\s+|suddenly\s+|cautiously\s+|immediately\s+)?(?:initiat\w*|execut\w*|ran|run|perform\w*|beg[ai]n|commenc\w*|decid\w*|select\w*|activat\w*|reboot\w*|reset\w*|scann\w*|approach\w*|enter\w*|walk\w*|moved|move|depart\w*|fire\w*|attack\w*)\b[^.!?;\n]{0,135}/giu)];
+        for(const match of clauses){
+            const got=this.intent(match[0]);
+            if([...got].some(k=>['shutdown','reset','inspect','move','attack','open'].includes(k)&&!allowed.has(k)))return 'unrequested player action instead of the selected action';
+        }
+        // Shutdown/reset are explicit state transitions, not synonyms for scans.
+        // Accept an observable refusal/failure as a legitimate consequence.
+        const lead=String(text||'').slice(0,700).toLowerCase();
+        if(allowed.has('shutdown')&&!/\b(?:shut\s*down|shutdown|powered?\s*off|switched?\s*off|deactivat\w*|blackout|went dark|goes dark|fall\w* silent|fell silent|silenc\w*|screen\w* dark|power\w* (?:cut|fail|drop)|disconnec\w*|refus\w*|prevent\w*|block\w*|failed?|cannot|unable|override)\b/i.test(lead))return 'shutdown action not resolved at the start';
+        if(allowed.has('reset')&&!/\b(?:reset|reboot|restart|recalibrat\w*|refus\w*|block\w*|failed?|cannot|unable)\b/i.test(lead))return 'reset action not resolved at the start';
+        return '';
+    },
+    recycledScene(text,meta){
+        // Detect repeated topic phrases in multiple paragraphs even where exact
+        // openings changed. Requiring several high-overlap paragraphs avoids
+        // treating a single repeated name or continuing location as an error.
+        const prior=this.messages(meta.history,meta.components.charToAct.id).filter(m=>!this.isPlayer(m,meta.player)).slice(-3);
+        if(prior.length<2)return false;
+        const sections=t=>String(t||'').split(/\n\s*\n/).filter(p=>p.trim().length>100);
+        const tokenSet=t=>this.words(t);
+        const old=prior.flatMap(m=>sections(m.content)).map(tokenSet);
+        const paras=sections(text);if(paras.length<4||old.length<3)return false;
+        const scores=paras.map(p=>{const a=tokenSet(p);let best=0;if(a.size<8)return 0;for(const b of old){const shared=[...a].filter(x=>b.has(x)).length;best=Math.max(best,shared/Math.min(a.size,b.size||1));}return best;});
+        const high=scores.filter(v=>v>=.67).length;
+        return high>=3&&high>=Math.ceil(paras.length*.6);
+    },
+    invalidTurn(text,meta){return this.repeated(text,meta)?'repeated the opening or earlier narration':this.wrongVoice(text,meta)?'narrated as the player instead of the narrator':this.playerActionProblem(text,meta)||(this.recycledScene(text,meta)?'recycled several earlier scene paragraphs':'');},
     // The local CYOA path needs only one copy of the active scene, not the
     // old nested prompt plus another copy of the same ending and instructions.
+    actionTokenLimit(state,meta,configured){
+        if(state.apiProvider!=='koboldcpp')return configured;
+        const history=this.messages(meta.history,meta.components.charToAct.id),last=history.at(-1);
+        if(!this.isPlayer(last,meta.player))return configured;
+        const action=this.clean(last.content);
+        // Brief interactive actions should resolve in one scene, not a long
+        // repeated monologue. Long authored instructions retain their ceiling.
+        if(action.length>350||/\b(?:long detailed (?:scene|chapter)|full chapter|write (?:a )?chapter)\b/i.test(action))return configured;
+        return Math.min(configured,state.responseLength==='novel'?1024:768);
+    },
     compactChoicePrompt(state,last){
         const player=this.activePlayer(state);
         const recent=[],history=state.chat_history||[];
@@ -312,15 +364,17 @@ const StoryMemory = {
             if(!meta)return turn.call(this,prompt,state,signal,options);
             meta.retry=false;meta.budget=null;
             await StoryMemory.load(meta);
+            if(state.apiProvider==='koboldcpp'&&typeof MobileAgents!=='undefined'&&MobileAgents.refreshContext)await MobileAgents.refreshContext(state,signal);
             if(signal?.aborted)throw new DOMException('Aborted','AbortError');
-            const tokens=state.apiProvider==='koboldcpp'?this.storyBudget(state,options.storyOpening):768;
+            const configured=state.apiProvider==='koboldcpp'?this.storyBudget(state,options.storyOpening):768;
+            const tokens=StoryMemory.actionTokenLimit(state,meta,configured);
             if(state.apiProvider==='koboldcpp'){
                 // When supported by KoboldCPP, count with its actual tokenizer;
                 // otherwise use the conservative budget and reserved reply room.
                 const ctrl=new AbortController(), timer=setTimeout(()=>ctrl.abort(),2200);
                 const abort=()=>ctrl.abort();signal?.addEventListener('abort',abort,{once:true});
                 try{
-                    const ctx=Math.max(1024,Math.min(16384,Number(state.koboldcpp_context_size)||4096));
+                    const ctx=(typeof MobileAgents!=='undefined'&&typeof MobileAgents.contextLimit==='function'?MobileAgents.contextLimit(state):Math.max(1024,Math.min(16384,Number(state.koboldcpp_context_size)||4096)));
                     const input=StoryMemory.render(meta,tokens);
                     const endpoint=String(state.koboldcpp_url||'http://127.0.0.1:5001').match(/^https?:\/\/[^/]+/i)?.[0]||'http://127.0.0.1:5001';
                     const res=await fetch(endpoint+'/api/extra/tokencount',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({prompt:input.text}),signal:ctrl.signal});
@@ -328,11 +382,17 @@ const StoryMemory = {
                 }catch(e){if(signal?.aborted)throw e;}finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}
             }
             if(signal?.aborted)throw new DOMException('Aborted','AbortError');
-            let result=await turn.call(this,prompt,state,signal,options);
-            if(StoryMemory.invalidTurn(result?.text,meta)){
-                meta.retry=true;
-                result=await turn.call(this,prompt,state,signal,{...options,onToken:null});
-                if(StoryMemory.invalidTurn(result?.text,meta))throw Error('The model did not advance the scene after one retry. Your action is still saved; use Continue or retry with a shorter reply or a stronger model.');
+            const validateDraft=text=>StoryMemory.invalidTurn(text,meta);
+            let result=await turn.call(this,prompt,state,signal,{...options,validateDraft,storyTokenLimit:tokens});
+            let issue=result?.invalidDraft||validateDraft(result?.text);
+            if(issue){
+                try{if(typeof Diagnostics!=='undefined')Diagnostics.recordProgression('rejected');}catch{}
+                meta.retry=true;meta.retryReason=issue;
+                // A failed long draft should not trigger another long monologue.
+                result=await turn.call(this,prompt,state,signal,{...options,onToken:null,validateDraft,storyTokenLimit:512});
+                issue=result?.invalidDraft||validateDraft(result?.text);
+                if(issue){try{if(typeof Diagnostics!=='undefined')Diagnostics.recordProgression('failed');}catch{}throw Error('The model did not resolve your action after a shorter retry. The saved story is unchanged; retry with a shorter response or revise your action.');}
+                try{if(typeof Diagnostics!=='undefined')Diagnostics.recordProgression('recovered');}catch{}
             }
             return result;
         };
