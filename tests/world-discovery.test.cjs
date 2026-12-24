@@ -16,6 +16,31 @@ vm.runInContext('const ImportExportService={_createEmptyEllipsisStory:()=>({id:U
 (async()=>{
  const W=env.W;
  assert(W.catalog.length>=10);
+ // Full 5,000-word story setup: no character caps, no silent save-time truncation.
+ const inputs=Object.fromEntries(W.fields.map(([id,key])=>[id,{value:Array.from({length:1000},(_,i)=>key+'word'+i).join(iSeparator(key)),setAttribute(k,v){this[k]=v;},focus(){this.focused=true;}}]));
+ function iSeparator(key){return key==='persona'?'\n':' ';}
+ const counters=Object.fromEntries(W.fields.map(([id])=>[id+'-count',{textContent:'',classList:{toggle(){}}}]));
+ const nodes={...inputs,...counters,'world-ai-opening':{checked:true},'world-auto-lore':{checked:true},'world-result':{textContent:''}};
+ env.document={getElementById:id=>nodes[id]};
+ assert(W.validateForm());const long=W.getForm();
+ for(const [id,key] of W.fields){assert.equal(W.wordCount(long[key]),1000,key);assert.equal(long[key],inputs[id].value,key);assert(counters[id+'-count'].textContent.includes('1,000 / 1,000'));}
+ const world=W.catalog.find(w=>w.id==='azur-lane'),longStory=W.buildStory(world,long,[],'An original opening.');
+ assert.equal(longStory.characters[0].name,long.name);assert.equal(longStory.characters[0].description,long.persona);
+ const metadata=longStory.world_discovery.userInput;
+ for(const [,key] of W.fields)assert.equal(metadata[key],long[key],key);
+ assert.deepEqual(JSON.parse(JSON.stringify(longStory.narratives[0].state.world_discovery.userInput)),JSON.parse(JSON.stringify(metadata)));
+ const titles=['Player character name','Player character background','Selected era and location','Original adventure idea','Requested canon topics (user notes, not verified canon)'];
+ W.fields.forEach(([,key],i)=>{const saved=longStory.static_entries.filter(e=>e.setup_field===titles[i]).sort((a,b)=>a.setup_part-b.setup_part).map(e=>e.content).join('');assert.equal(saved,long[key],key);});
+ const prompt=W.openingPrompt(world,long,[]);
+ for(const [,key] of W.fields){assert(prompt.includes(key+'word0'));assert(prompt.includes(key+'word999'));}
+ assert(prompt.length<6500);
+ inputs['world-idea'].value+=' oneMore';assert(!W.validateForm());assert(inputs['world-idea'].focused);assert.equal(W.wordCount(inputs['world-idea'].value),1001);assert(nodes['world-result'].textContent.includes('over the limit'));
+ inputs['world-focus'].value='Enterprise, Belfast\nSakura Empire, Enterprise; '+('private words '.repeat(60))+'\nRoyal Navy';
+ assert.deepEqual(Array.from(W.getForm().focus),['Enterprise','Belfast','Sakura Empire','Royal Navy']);
+ assert.equal(W.getForm().focusText,inputs['world-focus'].value);
+ for(const [id] of W.fields){const tag=html.match(new RegExp('<textarea[^>]+id="'+id+'"'+'[^>]*>'))?.[0];assert(tag&&!tag.includes('maxlength='),id);}
+ assert(html.includes('author-editor-panel')&&world!==null);
+
  const form={name:'PRIVATE_OC',persona:'private-backstory',era:'Original timeline',idea:'An original assignment',focus:[],generate:true,auto:true};
  for(const id of ['naruto','harry-potter','azur-lane']){
   const w=W.catalog.find(w=>w.id===id);
