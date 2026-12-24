@@ -268,6 +268,26 @@ const StoryMemory = {
         return firstPerson>=2||/(?:^|\n)\s*(?:I|My|We|Our)\b/u.test(t);
     },
     invalidTurn(text,meta){return this.repeated(text,meta)?'repeated the opening or earlier narration':this.wrongVoice(text,meta)?'narrated as the player instead of the narrator':'';},
+    // The local CYOA path needs only one copy of the active scene, not the
+    // old nested prompt plus another copy of the same ending and instructions.
+    compactChoicePrompt(state,last){
+        const player=this.activePlayer(state);
+        const recent=[],history=state.chat_history||[];
+        // Scan backwards only until three public player actions are found:
+        // no complete-history copy or normalization on each choice request.
+        for(let i=history.length-1;i>=0&&recent.length<3;i--){
+            const m=history[i];
+            if(!m||m.type!=='chat'||m.isHidden||m.exclusive_to_char_id||!this.isPlayer(m,player)||!this.clean(m.content))continue;
+            recent.unshift(this.clip(m.content,160));
+        }
+        const max=Math.max(750,Math.min(2300,this.budget(state,192)-320));
+        const rule='Suggest four distinct plausible actions for '+this.clip(player?.name||'the player',80)+'. Return exactly four numbered lines (1–4), each a short direct action or spoken line, 6–14 words. No Markdown, labels, explanations, intentions, or outcomes. Base each on the latest event. Do not repeat completed actions.';
+        const prior=recent.length?'\nCompleted player actions (do not repeat): '+this.clip(recent.join(' | '),Math.floor(max*.15)):'';
+        const pinned=typeof state.reader_pins==='string'&&state.reader_pins.trim()?'\nPinned plot facts: '+this.excerpt(state.reader_pins,Math.floor(max*.12),last?.content||''):'';
+        const sceneLabel='\nLatest scene ending (use this, not the opening):\n',suffix='\nFour actions:';
+        const room=Math.max(0,max-rule.length-prior.length-pinned.length-sceneLabel.length-suffix.length);
+        return rule+prior+pinned+sceneLabel+this.sceneTail(last?.content||'',room)+suffix;
+    },
     install(){
         const getStories=DBService.getAllStories;
         DBService.getAllStories=async function(){const list=await getStories.call(this);const unregistered=(list||[]).filter(s=>!StoryMemory.stories.has(String(s.id)));for(const s of list||[])StoryMemory.indexStory(s);StoryMemory.initStories(unregistered).catch(e=>StoryMemory.warn(e));return list;};
@@ -322,6 +342,10 @@ const StoryMemory = {
         DBService.clearStore=async function(store){const ok=await clear.call(this,store);if(ok&&store==='narratives'){await Promise.all([...StoryMemory.writes.values()]);StoryMemory.cache.clear();StoryMemory.archiveCache.clear();StoryMemory.historyPage=null;StoryMemory.owners.clear();StoryMemory.stories.clear();try{await StoryMemory.native('storyMemoryClear',{});}catch(e){StoryMemory.warn(e);}}return ok;};
         const choices=ReaderFlow.choicePrompt;
         ReaderFlow.choicePrompt=function(state,last){
+            // Preserve edited templates and the existing remote-provider path.
+            // Custom template detection is the same one used by the original CYOA prompt.
+            const custom=typeof GenerationOptions.custom==='function'&&GenerationOptions.custom(state,'prompt_response_options_gen',{});
+            if(state.apiProvider==='koboldcpp'&&!custom)return StoryMemory.compactChoicePrompt(state,last);
             const original=choices.call(this,state,last), player=StoryMemory.activePlayer(state);
             const recent=StoryMemory.messages(state.chat_history).filter(m=>StoryMemory.isPlayer(m,player)).slice(-4).map(m=>StoryMemory.clip(m.content,220));
             const max=state.apiProvider==='koboldcpp'?Math.max(350,Math.min(3500,StoryMemory.budget(state,192)-720)):3500;
