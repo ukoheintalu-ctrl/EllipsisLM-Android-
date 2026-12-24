@@ -86,3 +86,5 @@ python3 ../../../../scripts/memory-optimize.py index.html
 node ../../../../tests/story-memory.test.cjs index.html
 
 node ../../../../tests/memory-transport.test.cjs index.html
+
+node ../../../../tests/story-progression.test.cjs index.html
