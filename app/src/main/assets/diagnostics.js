@@ -1,10 +1,10 @@
-/* EllipsisLM 2.2: opt-in, local, non-destructive Android diagnostics.
+/* EllipsisLM 2.3: opt-in, local, non-destructive Android diagnostics.
  * No stories, prompts, response text, API keys, URLs, filenames, stack traces
  * or identifiers are collected. Synthetic prompts only go to 127.0.0.1:5001.
  */
 const Diagnostics = (() => {
     'use strict';
-    const VERSION='2.2-android', BASE='http://127.0.0.1:5001', KEY='ellipsislm-diagnostics-last-v1';
+    const VERSION='2.3-android', BASE='http://127.0.0.1:5001', KEY='ellipsislm-diagnostics-last-v1';
     const manualItems={layout:'Story layout and scrolling',keyboard:'Keyboard and send button',choices:'Choose an action and write my own',resume:'Reopen an existing saved story',rotate:'Screen rotation / resume',offline:'Read and generate while offline'};
     const scriptNames=['index.html','android-free.js','mobile-edition.js','world-discovery.js','reader-flow.js','mobile-agents.js','generation-options.js','story-memory.js','reader-desk.js','diagnostics.js','pollinations-free.js'];
     const agentNames=['turnAnalysis','stats','journal','knowledge','persona','choices','text','director','event','eventManual','visual','visualManual'];
@@ -26,8 +26,10 @@ const Diagnostics = (() => {
     function state(){try{return StateManager.getState()||{};}catch{return {};}}
     function settings(){
         const s=state();let profile='unknown',maxOutput=null,finish=null;
+        const configuredContext=finite(Number(s.koboldcpp_context_size));
+        const appContextCeiling=s.apiProvider==='koboldcpp'?Math.max(1024,Math.min(16384,configuredContext||4096)):null;
         try{profile=safeEnum(MobileEdition.profile(),['fast','balanced','full']);const g=StateManager.data.globalSettings;maxOutput=finite(Number(g.readerMaxTokens||768));finish=g.finishStorySentences!==false;}catch{}
-        return {provider:safeEnum(s.apiProvider,['koboldcpp','openrouter','gemini','custom','lmstudio','nanogpt']),profile,responseLength:safeEnum(s.responseLength,lengths,'normal'),responseStyle:safeEnum(s.responseStyle,styles,'normal'),contextTokens:finite(Number(s.koboldcpp_context_size)),maxStoryOutputTokens:maxOutput,finishSentences:finish,agents:typeof MobileAgents!=='undefined'?MobileAgents.flags(s):{},eventChance:GenerationOptions.chance(s.event_master_probability),visualChance:GenerationOptions.chance(s.visual_master_probability),activeHistoryMessages:Array.isArray(s.chat_history)?s.chat_history.length:0};
+        return {provider:safeEnum(s.apiProvider,['koboldcpp','openrouter','gemini','custom','lmstudio','nanogpt']),profile,responseLength:safeEnum(s.responseLength,lengths,'normal'),responseStyle:safeEnum(s.responseStyle,styles,'normal'),contextTokens:configuredContext,appContextCeiling,serverContextVerified:false,maxStoryOutputTokens:maxOutput,finishSentences:finish,agents:typeof MobileAgents!=='undefined'?MobileAgents.flags(s):{},eventChance:GenerationOptions.chance(s.event_master_probability),visualChance:GenerationOptions.chance(s.visual_master_probability),activeHistoryMessages:Array.isArray(s.chat_history)?s.chat_history.length:0};
     }
     function device(){
         const ua=navigator.userAgent||'';
@@ -46,21 +48,28 @@ const Diagnostics = (() => {
         };
         window.addEventListener('error',e=>{
             const kind=e.error?safeEnum(e.error.name,['Error','TypeError','RangeError','ReferenceError','SyntaxError','QuotaExceededError','AbortError'],'other'):e.target===window?'javascript':'resource';
-            retain(runtime.errors,{kind,seconds:Math.round((Date.now()-epoch)/1000),...position(e.filename,e.lineno,e.colno,e.error?.stack)});
+            const resource={};
+            if(kind==='resource'){
+                resource.resourceTag=safeEnum(String(e.target?.tagName||'').toUpperCase(),['LINK','SCRIPT','IMG','VIDEO','AUDIO','SOURCE','IFRAME'],'other');
+                if(resource.resourceTag==='LINK')resource.resourceRel=safeEnum(String(e.target.rel||''),['stylesheet','preconnect','icon','preload','dns-prefetch'],'other');
+                try{const u=new URL(e.target.src||e.target.href,window.location.href);resource.resourceOrigin=['blob:','data:'].includes(u.protocol)?'embedded':u.origin===window.location.origin||u.hostname==='appassets.androidplatform.net'?'local':['https:','http:'].includes(u.protocol)?'remote':'other';}catch{resource.resourceOrigin='unknown';}
+            }
+            retain(runtime.errors,{kind,seconds:Math.round((Date.now()-epoch)/1000),...position(e.filename,e.lineno,e.colno,e.error?.stack),...resource});
         },true);
         window.addEventListener('unhandledrejection',e=>{
             retain(runtime.errors,{kind:'unhandled-'+reason(e.reason),seconds:Math.round((Date.now()-epoch)/1000),...position(null,null,null,e.reason?.stack)});
         });
-        // Preserve the original scheduler, settings and arguments; record elapsed
-        // time (including queue delay), status and agent category only.
-        if(typeof MobileAgents!=='undefined'){
-            const original=MobileAgents.dispatch;
-            MobileAgents.dispatch=function(...args){
-                const start=now(),agent=safeEnum(args[5]?.mobileAgent,agentNames,'story');
-                const record=(outcome)=>retain(runtime.requests,{agent,outcome,elapsedMs:ms(now()-start)});
-                return original.apply(this,args).then(result=>{record('success');return result;},e=>{record(reason(e));throw e;});
-            };
-        }
+    }
+    function recordRequest(data){
+        // Called by the actual local scheduler at completion; strictly whitelist
+        // fields so prompts and responses never enter the report.
+        const n=v=>finite(v)===null?null:ms(v);
+        retain(runtime.requests,{
+            agent:safeEnum(data.agent,agentNames,'story'),
+            outcome:safeEnum(data.outcome,['success','cancelled','timeout','network-or-runtime','error'],'error'),
+            elapsedMs:n(data.elapsedMs),queueMs:n(data.queueMs),executionMs:n(data.executionMs),
+            promptCharacters:n(data.promptCharacters),outputCharacters:n(data.outputCharacters),requestedMaxTokens:n(data.requestedMaxTokens)
+        });
     }
     function resultSummary(report){
         const counts={pass:0,warn:0,fail:0,skip:0,cancelled:0};
@@ -110,6 +119,14 @@ const Diagnostics = (() => {
         expect(Object.values(budgets).every(v=>Number.isFinite(v)&&v>=64&&v<=Math.floor(4096*.28)),'length-limits');
         return status('pass','All agent on/off combinations and length/style rules passed. Token budgets checked for the current performance profile.',{agentCombinations:256,generationCombinations:configurations,outputBudgets:budgets});
     }
+    function checkContext(){
+        const config=settings();
+        if(config.provider!=='koboldcpp')return status('skip','Context ceiling check applies to local KoboldCPP.');
+        const actual=config.contextTokens,ceiling=config.appContextCeiling;
+        const metrics={configuredContextTokens:actual,appContextCeiling:ceiling,serverContextVerified:false};
+        if(actual!==null&&actual>ceiling)return status('warn','Configured context exceeds the app’s current story-prompt ceiling. Match it to the KoboldCPP launcher context; server context was not queried.',metrics);
+        return status('pass','Configured context is within the app ceiling. Confirm the value matches your KoboldCPP server launch setting.',metrics);
+    }
     function checkText(){
         expect(ReaderFlow.complete('The door opened. [STATE:open]')&&!ReaderFlow.complete('The door began to')&&!ReaderFlow.complete('He met Dr.'),'sentence-ending');
         expect(ReaderFlow.completePrefix('The door opened. Then the light')==='The door opened.','complete-prefix');
@@ -121,7 +138,10 @@ const Diagnostics = (() => {
         const options=ReaderFlow.parseChoices(raw);
         expect(options.length===4,'choice-count');
         expect(options[0].prompt==='Open the door.'&&options.every(v=>Object.keys(v).join(',')==='prompt'&&!/\*|cautious approach/i.test(v.prompt)),'choice-cleaning');
-        return status('pass','Four distinct action-only choices; explanatory text, formatting and duplicates removed.');
+        const fixture={apiProvider:'koboldcpp',koboldcpp_context_size:53248,characters:[{id:'p',name:'Traveler',is_user:true}],chat_history:[msg('p','Just checked the ticket.',{character_id:'p'}),msg('private','PRIVATE_FIXTURE',{exclusive_to_char_id:'p'})],reader_pins:'The bronze key is important.'};
+        const prompt=StoryMemory.compactChoicePrompt(fixture,{content:'The gate opens. UNIQUE_SCENE_END.'});
+        expect(prompt.length<=2300&&prompt.split('UNIQUE_SCENE_END').length===2&&prompt.includes('Just checked the ticket')&&prompt.includes('The bronze key')&&!prompt.includes('PRIVATE_FIXTURE'),'choice-cleaning');
+        return status('pass','Four distinct action-only choices; compact local prompt includes the scene once, recent actions and pinned facts.',{compactFixturePromptCharacters:prompt.length,defaultPromptCeilingCharacters:2300});
     }
     function msg(id,content,extra={}){return {id,type:'chat',character_id:'diag-narrator',content,...extra};}
     function isolatedMemory(){return Object.assign(Object.create(StoryMemory),{archiveCache:new Map(),identityCache:new WeakMap(),cache:new Map(),historyPage:null});}
@@ -264,7 +284,7 @@ const Diagnostics = (() => {
         }catch(e){checkAbort(signal);}
     }
     function liveBusy(){try{return !!(MobileAgents.busy||MobileAgents.queue.length||NarrativeController.RUNTIME.activeRequestAbortController||UIManager.RUNTIME.streamingInterval);}catch{return true;}}
-    const names={ui:'Interface controls',storage:'Local storage',agents:'Agent and generation rules',text:'Sentence completion & encoding',choices:'CYOA cleanup',progression:'Story progression',memory:'Story memory',connection:'KoboldCPP connection',benchmark:'Live AI speed & response',liveChoices:'Live AI choice generation'};
+    const names={ui:'Interface controls',storage:'Local storage',agents:'Agent and generation rules',context:'Context configuration',text:'Sentence completion & encoding',choices:'CYOA cleanup',progression:'Story progression',memory:'Story memory',connection:'KoboldCPP connection',benchmark:'Live AI speed & response',liveChoices:'Live AI choice generation'};
     async function row(id,fn,signal){
         checkAbort(signal);setStatus('Running '+names[id]+'…');await wait();
         const t=now();let result;
@@ -287,6 +307,7 @@ const Diagnostics = (() => {
             await row('ui',checkUi,signal);
             await row('storage',()=>checkStorage(signal),signal);
             await row('agents',checkAgents,signal);
+            await row('context',checkContext,signal);
             await row('text',checkText,signal);
             await row('choices',checkChoices,signal);
             await row('progression',checkProgression,signal);
@@ -339,14 +360,14 @@ const Diagnostics = (() => {
             const metrics=niceMetrics(row.metrics);if(metrics){const line=document.createElement('p');line.className='ed-muted';line.textContent=metrics;item.append(line);}
             rows.append(item);
         }
-        const total=last?.mode==='full'?10:8;$('progress').max=total;$('progress').value=last?.results.length||0;
+        const total=last?.mode==='full'?11:9;$('progress').max=total;$('progress').value=last?.results.length||0;
         $('quick').disabled=running;$('full').disabled=running;$('stop').disabled=!running;$('close').disabled=running;
         $('copy').disabled=running;$('export').disabled=running;
         const n=runtime.requests.length,errors=runtime.errors.length;
         const recent=runtime.requests.filter(x=>x.outcome==='success').map(x=>x.elapsedMs).sort((a,b)=>a-b);
         const median=recent.length?recent[Math.floor(recent.length/2)]:null;
         const latest=runtime.requests.at(-1);
-        $('monitor').textContent=n+' recent local model requests · '+errors+' WebView error events.'+(median===null?'':' Median successful request: '+(median/1000).toFixed(2)+' s (including queue).')+(latest?' Last request: '+latest.agent+', '+latest.outcome+', '+(latest.elapsedMs/1000).toFixed(2)+' s.':'');
+        $('monitor').textContent=n+' recent local model requests · '+errors+' WebView error events.'+(median===null?'':' Median successful request: '+(median/1000).toFixed(2)+' s (including queue).')+(latest?' Last request: '+latest.agent+', '+latest.outcome+', '+(latest.elapsedMs/1000).toFixed(2)+' s total (queue '+(latest.queueMs/1000).toFixed(2)+' s, execution '+(latest.executionMs/1000).toFixed(2)+' s).':'');
     }
     function close(){if(running)return;modal?.close();modal?.remove();modal=null;}
     function exportJSON(){
@@ -362,7 +383,7 @@ const Diagnostics = (() => {
     function open(){
         if(modal?.open){render();return;}
         const d=document.createElement('dialog');d.id='ell-diagnostics';d.setAttribute('aria-labelledby','ed-title');
-        d.innerHTML='<div class="ed-shell"><header class="ed-header"><div><h2 id="ed-title">Diagnostics &amp; Testing</h2><p>EllipsisLM 2.2 · on-device checks</p></div><button type="button" id="ed-close">Close</button></header><div class="ed-body"><p class="ed-muted">Test the Android app without changing your stories or settings. Only synthetic prompts go to local KoboldCPP. No cloud requests or automatic uploads.</p><div class="ed-controls"><button type="button" id="ed-quick" class="ed-primary">Quick tests</button><button type="button" id="ed-full">Run all tests</button><button type="button" id="ed-stop" class="ed-full" disabled>Stop tests</button></div><p class="ed-muted">Run all tests adds a 1-million-word memory stress test and two small live AI requests. Keep Termux running and let any story generation finish first. This can take a few minutes on slower phones.</p><progress id="ed-progress" class="ed-progress" value="0" max="8"></progress><p id="ed-status" role="status" aria-live="polite">Ready to test.</p><section><h3 id="ed-summary">No tests run yet.</h3><div id="ed-results"></div></section><section><h3>Session performance monitor</h3><p id="ed-monitor" class="ed-muted"></p><button type="button" id="ed-refresh">Refresh monitor</button></section><section><h3>Check on your phone</h3><p class="ed-muted">Mark each as working or a problem after testing it yourself.</p><div id="ed-manual"></div></section><p class="ed-muted">Report contains test outcomes, model settings, device capability estimates and anonymized error categories. No story text, prompts, credentials, model filename or generated text. Error locations are limited to bundled app script names and line numbers. No Android system logs or thermal readings.</p></div><footer class="ed-footer"><button type="button" id="ed-copy">Copy report</button><button type="button" id="ed-export" class="ed-primary">Export report</button></footer></div>';
+        d.innerHTML='<div class="ed-shell"><header class="ed-header"><div><h2 id="ed-title">Diagnostics &amp; Testing</h2><p>EllipsisLM 2.3 · on-device checks</p></div><button type="button" id="ed-close">Close</button></header><div class="ed-body"><p class="ed-muted">Test the Android app without changing your stories or settings. Only synthetic prompts go to local KoboldCPP. No cloud requests or automatic uploads.</p><div class="ed-controls"><button type="button" id="ed-quick" class="ed-primary">Quick tests</button><button type="button" id="ed-full">Run all tests</button><button type="button" id="ed-stop" class="ed-full" disabled>Stop tests</button></div><p class="ed-muted">Run all tests adds a 1-million-word memory stress test and two small live AI requests. Keep Termux running and let any story generation finish first. This can take a few minutes on slower phones.</p><progress id="ed-progress" class="ed-progress" value="0" max="9"></progress><p id="ed-status" role="status" aria-live="polite">Ready to test.</p><section><h3 id="ed-summary">No tests run yet.</h3><div id="ed-results"></div></section><section><h3>Session performance monitor</h3><p id="ed-monitor" class="ed-muted"></p><button type="button" id="ed-refresh">Refresh monitor</button></section><section><h3>Check on your phone</h3><p class="ed-muted">Mark each as working or a problem after testing it yourself.</p><div id="ed-manual"></div></section><p class="ed-muted">Report contains test outcomes, model settings, device capability estimates and anonymized error and resource categories. No story text, prompts, credentials, model filename or generated text. The monitor records only queue/execution timing, prompt/output character counts and requested token budgets. Error locations are limited to bundled app script names and line numbers. No Android system logs or thermal readings.</p></div><footer class="ed-footer"><button type="button" id="ed-copy">Copy report</button><button type="button" id="ed-export" class="ed-primary">Export report</button></footer></div>';
         modal=d;document.body.append(d);
         for(const [key,label] of Object.entries(manualItems)){
             const line=document.createElement('label');line.className='ed-manual';
@@ -377,5 +398,5 @@ const Diagnostics = (() => {
         render();d.showModal();$('close').focus();
     }
     observe();restore();
-    return {open,report,run,checkAgents,checkText,checkChoices,checkProgression,checkMemory,checkStorage,generate,connect,countTokens,resultSummary,stop:()=>controller?.abort()};
+    return {open,report,run,recordRequest,checkAgents,checkContext,checkText,checkChoices,checkProgression,checkMemory,checkStorage,generate,connect,countTokens,resultSummary,stop:()=>controller?.abort()};
 })();
