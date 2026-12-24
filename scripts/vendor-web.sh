@@ -71,3 +71,7 @@ node ../../../../tests/world-discovery.test.cjs index.html
 # Reader turn completion + mobile choose-your-own-adventure.
 python3 ../../../../scripts/reader-optimize.py index.html
 node ../../../../tests/reader-flow.test.cjs index.html
+
+# Independent agents, local inference scheduler, and context tool compatibility.
+python3 ../../../../scripts/agent-optimize.py index.html
+node ../../../../tests/agents.test.cjs index.html
