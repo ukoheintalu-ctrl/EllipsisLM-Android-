@@ -42,6 +42,15 @@ const R=env.R,N=env.N;R.renderChoices=(_,key,options,status)=>renders.push({key,
  settings.finishStorySentences=false;answers=[{text:'A message arrives. The light is'}];calls=[];
  assert.equal((await R.completeTurn('story',state,new AbortController().signal,{})).text,'A message arrives. The light is');assert.equal(calls.length,1);settings.finishStorySentences=true;
  assert.equal(R.parseChoices('1. I examine the message.\n2. I alert my captain.\n3. I pause and plan.\n4. I call for assistance.').length,4);
+ const messy='1. Analyze the chromatic light patterns within the core node.** – *I cautiously approach the anomaly’s core, extending my optical sensors.*\n2. Attempt to establish communication with KRATT.** – *I activate a short-range channel, hoping to glean insight.*\n3. Initiate a localized shield pulse – a focused burst of energy to dampen the anomaly.** – *I focus my energy output.*\n4. Record the anomaly’s data stream – capture the entire sensory input into my internal logs.** – *I begin logging everything.*';
+ const clean=R.parseChoices(messy);
+ assert.deepEqual(Array.from(clean,x=>x.prompt),['Analyze the chromatic light patterns within the core node.','Attempt to establish communication with KRATT.','Initiate a localized shield pulse','Record the anomaly’s data stream']);
+ assert(clean.every(x=>!Object.hasOwn(x,'label')&&!x.prompt.includes('*')));
+ const json=R.parseChoices('[{"label":"Curious","action":"Inspect the cube.","description":"This is a curious tactic."},{"label":"Cautious","prompt":"Back away from the cube."}]');
+ assert.deepEqual(Array.from(json,x=>x.prompt),['Inspect the cube.','Back away from the cube.']);
+ assert.equal(R.parseChoices('1. Inspect the cube.\n2. Ask KRATT.\n3. Move toward the',true).length,2);
+ assert(!R.cleanChoice('A thought about '+('the situation '.repeat(60))));
+
  assert.equal(R.parseChoices('1. I examine the message. 2. I alert my captain. 3. I pause and plan. 4. I call for assistance.').length,4);
  assert.equal(R.parseChoices('[{"label":"Scan","prompt":"I scan the area."},{"label":"Ask","prompt":"I ask for details."}]').length,2);
  for(const mode of ['fast','balanced','full']){
