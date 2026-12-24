@@ -18,7 +18,25 @@ sub('</head>','''<style id="world-discovery-css">
 .world-scroll{padding:16px;flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
 .world-label{display:block;color:#dbe4f3;font-size:14px;font-weight:600;margin-bottom:6px}
 .world-panel input:not([type=checkbox]),.world-panel select,.world-panel textarea{width:100%;background:#1d2738;color:white;border:1px solid #475569;border-radius:10px;padding:11px 12px;font-size:16px;min-height:44px}
-.world-panel textarea{resize:vertical;min-height:82px}
+.world-panel textarea{resize:vertical;min-height:82px;max-height:55dvh;overflow-wrap:anywhere;line-height:1.45}
+.world-panel textarea.world-compact-field{min-height:46px}
+.world-counter{display:block;text-align:right;font-size:12px;color:#aab8cd;line-height:1.4;margin-top:4px;font-variant-numeric:tabular-nums}
+.world-counter.world-over-limit{color:#fca5a5;font-weight:650}
+.world-panel textarea[aria-invalid=true]{border-color:#f87171}
+#author-expand-button{position:fixed;z-index:2147483000;border:1px solid #64748b;border-radius:8px;background:#24344b;color:#f8fafc;padding:7px 10px;font-size:12px;font-weight:650;min-height:34px;box-shadow:0 3px 12px #0005}
+#author-expand-button[hidden],#author-editor-modal[hidden]{display:none!important}
+#author-editor-modal{position:fixed;inset:0;z-index:2147483001;display:flex;align-items:center;justify-content:center;background:#080e19e8;color:#e5e7eb;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+.author-editor-panel{display:flex;flex-direction:column;gap:12px;width:100%;height:100%;max-width:780px;max-height:100dvh;background:#111827;padding:14px;min-height:0}
+.author-editor-panel header,.author-editor-panel footer{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.author-editor-panel h2{font-size:18px;font-weight:700;overflow-wrap:anywhere;line-height:1.2}
+#author-editor-help,#author-editor-count{font-size:13px;color:#aab8cd;line-height:1.4}
+#author-editor-error,#author-editor-count.world-over-limit{color:#fca5a5;font-size:13px}
+#author-editor-error:empty{display:none}
+#author-editor-text{flex:1;min-height:0;width:100%;background:#1d2738;color:white;border:1px solid #475569;border-radius:10px;padding:12px;font-size:16px;line-height:1.6;resize:none;outline:none}
+.author-editor-panel button{flex-shrink:0;min-height:44px;background:#34445b;color:#e5e7eb;border-radius:9px;padding:10px 14px;font-weight:650}
+#author-editor-apply{background:#4f46e5;color:white}
+@media(min-width:650px){.author-editor-panel{height:94dvh;border-radius:16px}}
+
 .world-catalog-controls{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
 .world-catalog-controls>*{flex:1;min-width:130px}
 .world-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:10px}
@@ -64,11 +82,11 @@ sub('    <!-- AI Story Architect: Wizard for generating stories from a concept p
             <button type="button" id="world-back" class="world-button world-subtle" style="margin-bottom:14px">Back to worlds</button>
             <h2 id="world-title" class="text-xl font-bold mb-3"></h2>
             <fieldset id="world-setup-fields">
-              <div><label class="world-label" for="world-oc-name">Your character's name</label><input id="world-oc-name" maxlength="100" placeholder="My character"></div>
-              <div><label class="world-label" for="world-oc-persona">Your character (optional)</label><textarea id="world-oc-persona" maxlength="1000" placeholder="Personality, background, abilities, appearance — or leave blank"></textarea></div>
-              <div><label class="world-label" for="world-era">Time period or location (optional)</label><input id="world-era" maxlength="150"></div>
-              <div><label class="world-label" for="world-idea">Adventure idea (optional)</label><textarea id="world-idea" maxlength="500" placeholder="What kind of original adventure would you like?"></textarea></div>
-              <div><label class="world-label" for="world-focus">Extra canon topics (optional)</label><input id="world-focus" maxlength="300" placeholder="Names, places, factions — comma separated"><p class="world-muted">Leave this blank to research the setting automatically. Only the world name and these public topics are sent to reference sites.</p></div>
+              <div><label class="world-label" for="world-oc-name">Your character's name</label><textarea class="world-compact-field" id="world-oc-name" rows="1" aria-describedby="world-oc-name-count" placeholder="My character"></textarea><span class="world-counter" id="world-oc-name-count">0 / 1,000 words</span></div>
+              <div><label class="world-label" for="world-oc-persona">Your character (optional)</label><textarea id="world-oc-persona" rows="5" aria-describedby="world-oc-persona-count" placeholder="Personality, background, abilities, appearance — or leave blank"></textarea><span class="world-counter" id="world-oc-persona-count">0 / 1,000 words</span></div>
+              <div><label class="world-label" for="world-era">Time period or location (optional)</label><textarea class="world-compact-field" id="world-era" rows="3" aria-describedby="world-era-count"></textarea><span class="world-counter" id="world-era-count">0 / 1,000 words</span></div>
+              <div><label class="world-label" for="world-idea">Adventure idea (optional)</label><textarea id="world-idea" rows="5" aria-describedby="world-idea-count" placeholder="What kind of original adventure would you like?"></textarea><span class="world-counter" id="world-idea-count">0 / 1,000 words</span></div>
+              <div><label class="world-label" for="world-focus">Extra canon topics (optional)</label><textarea id="world-focus" rows="4" aria-describedby="world-focus-count world-focus-help" placeholder="Names, places, factions — separate with commas or new lines"></textarea><span class="world-counter" id="world-focus-count">0 / 1,000 words</span><p class="world-muted" id="world-focus-help">Leave blank for automatic research. The first 3 short public topics are searched initially; all notes are saved locally. Recognized additional topics may be looked up while reading if background lookup is enabled.</p></div>
               <label class="world-check"><input id="world-ai-opening" type="checkbox" checked><span>Use local KoboldCPP to write the opening (one AI request)</span></label>
               <label class="world-check"><input id="world-auto-lore" type="checkbox" checked><span>Look up recognized canon names in the background while reading (supported worlds)</span></label>
             </fieldset>
