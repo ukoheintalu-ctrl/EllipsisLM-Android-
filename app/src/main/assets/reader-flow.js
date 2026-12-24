@@ -3,12 +3,13 @@
 const ReaderFlow = {
     choiceJob:null, choiceState:null, choiceCache:new Map(), nonce:0,
     storyBudget(state, opening=false){
-        const ctx=Math.max(1024,Math.min(16384,Number(state?.koboldcpp_context_size)||4096));
+        const ctx=(typeof MobileAgents!=='undefined'&&typeof MobileAgents.contextLimit==='function'?MobileAgents.contextLimit(state):Math.max(1024,Math.min(16384,Number(state?.koboldcpp_context_size)||4096)));
         const configured=Math.max(64,Number(StateManager.data.globalSettings.readerMaxTokens)||768);
         const length=state?.responseLength||'normal', profile=MobileEdition.profile();
         const fast={short:192,medium:384,normal:384,long:512,novel:768};
         const balanced={short:256,medium:512,normal:512,long:768,novel:1024};
-        const target=opening?256:profile==='full'?configured:(profile==='balanced'?balanced:fast)[length]||384;
+        const full={short:256,medium:512,normal:configured,long:1024,novel:1536};
+        const target=opening?Math.min(256,full[length]||256):((profile==='full'?full:profile==='balanced'?balanced:fast)[length]||384);
         return Math.max(64,Math.min(target,configured,Math.floor(ctx*.28)));
     },
     enabled(){return StateManager.data.globalSettings.finishStorySentences!==false;},
@@ -38,13 +39,13 @@ const ReaderFlow = {
     guidance(prompt,state,tokens){
         let text=typeof prompt==='string'?prompt:String(prompt?.text||'');
         const words=Math.max(35,Math.floor(tokens*.62));
-        const instruction='\n\nWriting budget: aim for about '+words+' words or fewer. Finish on a complete sentence with natural punctuation and a clear point for the player to act. Do not leave an unfinished sentence. Do not list action choices in the story text.\n';
+        const instruction='\n\n### GENERATION SETTINGS\n'+GenerationOptions.lengthRule(state)+' '+GenerationOptions.styleRule(state)+' '+(state.apiProvider==='koboldcpp'?'Writing budget: aim for about '+words+' words or fewer. ':'')+'Finish on a complete sentence with natural punctuation and a clear point for the player to act. Do not leave an unfinished sentence. Do not list action choices in the story text.\n';
         const marker='## NEXT RESPONSE';
         const pos=text.lastIndexOf(marker);
         text=pos>=0?text.slice(0,pos)+instruction+text.slice(pos):text+instruction;
         // The small-model profile uses a bounded prompt. Leave room for the larger story reply.
-        if(MobileEdition.isFast(state)){
-            const ctx=Math.max(1024,Math.min(16384,Number(state.koboldcpp_context_size)||4096));
+        if(state.apiProvider==='koboldcpp'){
+            const ctx=(typeof MobileAgents!=='undefined'&&typeof MobileAgents.contextLimit==='function'?MobileAgents.contextLimit(state):Math.max(1024,Math.min(16384,Number(state.koboldcpp_context_size)||4096)));
             const budget=Math.max(1200,(ctx-tokens-192)*3);
             if(text.length>budget){const head=Math.floor(budget*.44);text=text.slice(0,head)+'\n…\n'+text.slice(-(budget-head-4));}
         }
@@ -96,19 +97,26 @@ const ReaderFlow = {
     },
     async completeTurn(prompt,state,signal,options={}){
         const local=state?.apiProvider==='koboldcpp';
-        const tokens=local?this.storyBudget(state,options.storyOpening):null;
-        const input=local?this.guidance(prompt,state,tokens):prompt;
+        const configured=local?this.storyBudget(state,options.storyOpening):null;
+        const tokens=local?Math.min(configured,Number(options.storyTokenLimit)||configured):null;
+        const input=this.guidance(prompt,state,tokens||768);
         const first=await APIService.callAI(input,false,signal,!!options.silent,{...options,returnMeta:true,...(local?{max_tokens:tokens,readerStoryTurn:true}:{} )});
         const data=typeof first==='string'?{text:first}:first||{text:''};
         const text=String(data.text||'').trim();
         data.limitReached=data.finishReason==='length';
+        // Validate the uncommitted draft before spending another model call finishing it.
+        if(typeof options.validateDraft==='function'&&text){const issue=options.validateDraft(text);if(issue){data.invalidDraft=issue;return data;}}
         // One bounded repair pass, only for local story prose and only for unfinished text.
         // Respect stop/abort, preserve the original result if a follow-up is unavailable.
         if(local&&this.enabled()&&text&&!this.complete(text)){
-            data.text=await this.repair(text,state,signal,'',true);
+            const prefix=this.completePrefix(text);
+            // A short unfinished tail after ample complete prose is better removed
+            // than generating a second slow request. Short passages still get repair.
+            data.text=prefix.length>=500&&prefix.length>=text.length*.90&&text.length-prefix.length<=180?prefix:await this.repair(text,state,signal,'',true);
             data.repaired=data.text!==text;
             if(!this.complete(data.text))throw Error('The model stopped before completing a sentence. Your action is still saved; retry with a larger response limit.');
         }
+        data.text=GenerationOptions.limit(data.text||text,state);
         return data;
     },
     lastAI(controller,state=ReactiveStore.state){
@@ -117,7 +125,7 @@ const ReaderFlow = {
         const last=controller._getLastVisibleChatMessage(),user=(state.characters||[]).find(c=>c.is_user);
         return last&&last.character_id!==user?.id?last:null;
     },
-    key(state,last){return JSON.stringify([StateManager.getLibrary().active_narrative_id,last.id||last.timestamp||'',String(last.content||'')]);},
+    key(state,last){return JSON.stringify([StateManager.getLibrary().active_narrative_id,last.id||last.timestamp||'',String(last.content||''),state.prompt_response_options_gen||'']);},
     cancelChoices(){
         this.nonce++;
         if(this.choiceJob)this.choiceJob.abort();
@@ -183,25 +191,32 @@ const ReaderFlow = {
     choicePrompt(state,last){
         const char=(state.characters||[]).find(c=>c.is_user);
         const prior=(state.chat_history||[]).filter(m=>m?.type==='chat'&&!m.isHidden&&m.character_id===char?.id&&!m.exclusive_to_char_id).slice(-3).map(m=>String(m.content||'').slice(0,180)).join('\n');
+        const latest=String(last.content||'').slice(-1800);
+        const custom=GenerationOptions.custom(state,'prompt_response_options_gen',{context:prior,last_response:latest,user_character:char?.name||'the player'});
+        if(custom)return custom+'\nReturn ONLY four numbered short actions or spoken lines (6–14 words). No labels, Markdown, explanations, intentions, or outcomes.';
         return 'Suggest four distinct, plausible next actions for '+(char?.name||'the player')+' in the original interactive story. Each option is ONLY a direct action or spoken line, 6–14 words, based on the newest event. Never include a category, label, Markdown, rationale, intention, feelings, explanation or outcome. Do not repeat a completed action. Output exactly four numbered lines (1. … 2. … 3. … 4. …).\nCompleted player actions (do not repeat):\n'+prior+'\nLatest scene ending:\n'+String(last.content||'').slice(-1800)+'\nFour choices:';
     },
-    renderChoices(controller,key,options,status){
-        const container=document.getElementById('response-options-container');if(!container)return;
+    renderChoices(controller,key,options,status,fixture=null){
+        const container=fixture?.container||document.getElementById('response-options-container');if(!container)return;
         // Preserve the draft in the custom field when AI-specific options replace starter actions.
         if(container.dataset.readerKey!==key||!container.querySelector('.reader-choice-panel')){
             container.dataset.readerKey=key;
-            container.innerHTML='<section class="reader-choice-panel" aria-label="Story actions"><header class="reader-choice-head"><strong>What do you do next?</strong><button type="button" class="reader-custom-toggle" onclick="ReaderFlow.openCustom()">Write my own</button></header><div class="reader-choice-status" role="status" aria-live="polite"></div><div class="reader-choice-list"></div><form class="reader-custom-form hidden" onsubmit="ReaderFlow.submitCustom();return false;"><label for="reader-custom-action">Your action</label><textarea id="reader-custom-action" rows="2" placeholder="Describe what your character does or says…"></textarea><button type="submit" class="reader-primary">Send my action</button></form></section>';
+            container.innerHTML='<section class="reader-choice-panel" aria-label="Story actions"><header class="reader-choice-head"><strong>What do you do next?</strong><button type="button" class="reader-custom-toggle">Write my own</button></header><div class="reader-choice-status" role="status" aria-live="polite"></div><div class="reader-choice-list"></div><form class="reader-custom-form hidden"><label for="reader-custom-action">Your action</label><textarea id="reader-custom-action" rows="2" placeholder="Describe what your character does or says…"></textarea><button type="submit" class="reader-primary">Send my action</button></form></section>';
         }
+        const form=container.querySelector('.reader-custom-form'),input=form.querySelector('textarea');
+        container.querySelector('.reader-custom-toggle').onclick=()=>{if(fixture)form.classList.remove('hidden');else this.openCustom();};
+        form.onsubmit=e=>{e.preventDefault();if(fixture){if(input.value.trim())fixture.onAction(input.value.trim());}else this.submitCustom();};
         const list=container.querySelector('.reader-choice-list');list.replaceChildren();
         options.forEach((opt,i)=>{
             const button=document.createElement('button');button.type='button';button.className='reader-choice-card';
             const number=document.createElement('span');number.className='reader-choice-number';number.textContent=String(i+1);
             const action=document.createElement('span');action.className='reader-choice-text';
             const prompt=document.createElement('span');prompt.textContent=opt.prompt;action.append(prompt);
-            button.append(number,action);button.addEventListener('click',()=>this.submitAction(opt.prompt,key));list.append(button);
+            button.append(number,action);button.addEventListener('click',()=>fixture?fixture.onAction(opt.prompt):this.submitAction(opt.prompt,key));list.append(button);
         });
         container.querySelector('.reader-choice-status').textContent=status||'';
         container.classList.remove('hidden');
+        if(fixture)return;
         controller.updateChatInputShrinkState();
         const chat=document.getElementById('chat-window');if(chat)chat.scrollTop=chat.scrollHeight;
     },
@@ -246,7 +261,7 @@ const ReaderFlow = {
             for(let i=0;i<35&&controller.RUNTIME.activeRequestAbortController&&valid();i++)await new Promise(r=>setTimeout(r,80));
             if(!valid())return false;
             if(controller.RUNTIME.activeRequestAbortController)throw Error('Reader busy');
-            const result=await APIService.callAI(this.choicePrompt(state,last),false,job.signal,true,{returnMeta:true,max_tokens:192,skipCharacterStops:true,readerAuxiliary:true,timeoutMs:45000});
+            const result=await APIService.callAI(this.choicePrompt(state,last),false,job.signal,true,{returnMeta:true,max_tokens:192,skipCharacterStops:true,readerAuxiliary:true,timeoutMs:90000,mobileAgent:'choices'});
             if(!valid())return false;
             let choices=this.parseChoices(typeof result==='string'?result:result?.text,result?.finishReason==='length');
             if(choices.length<2)throw Error('No usable choices');
