@@ -116,7 +116,7 @@ a=r(a,"        return data;\n    },\n    lastAI", "        data.text=GenerationO
 a=r(a,"last.id||last.timestamp||'',String(last.content||'')","last.id||last.timestamp||'',String(last.content||''),state.prompt_response_options_gen||''")
 a=r(a,"        return 'Suggest four distinct, plausible next actions", """        const latest=String(last.content||'').slice(-1800);
         const custom=GenerationOptions.custom(state,'prompt_response_options_gen',{context:prior,last_response:latest,user_character:char?.name||'the player'});
-        if(custom)return custom+'\\nReturn exactly four distinct player actions, as JSON objects with label/prompt or four numbered lines.';
+        if(custom)return custom+'\\nReturn ONLY four numbered short actions or spoken lines (6–14 words). No labels, Markdown, explanations, intentions, or outcomes.';
         return 'Suggest four distinct, plausible next actions""")
 m.write_text(a)
 # Compact prompt: event is included even alongside directives and style settings.
