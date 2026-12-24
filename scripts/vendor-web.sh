@@ -79,3 +79,4 @@ node ../../../../tests/agents.test.cjs index.html
 # Generation settings and master orchestration across all Android profiles.
 python3 ../../../../scripts/generation-optimize.py index.html
 node ../../../../tests/generation.test.cjs index.html
+node ../../../../tests/generation-transport.test.cjs index.html
