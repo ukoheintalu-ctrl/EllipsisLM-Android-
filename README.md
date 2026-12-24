@@ -91,3 +91,7 @@ All story length/style settings are applied across Fast, Balanced, and Full prof
 All five setup fields accept 1,000 words each, including multiline text. Live counters flag over-limit text without deleting it. All input is saved in story metadata and retrievable setup lore. The first three short public topics are searched initially; additional recognized public terms can be looked up during reading. Local opening generation uses balanced excerpts to stay within the configured context window.
 
 The shared Expand editor action is available on narrative authoring text fields across the UI (character profiles, lore, prompts, scenarios, example dialogue, notes, and custom actions). Existing unrestricted editors remain unrestricted. The custom CYOA action no longer has the old 4,000-character cap.
+
+### Android 1.9 — story progression and large histories
+
+The narrator now resolves the selected action from the last scene ending, detects copied openings and first-person narrator takeover, and retries once before saving a response. CYOA options are direct action text only. Long narratives retain their entire canonical chat in IndexedDB and render 80-message pages with earlier/newer navigation. An incrementally maintained compact lexical index retrieves relevant distant events on demand; the local model still receives only context-sized excerpts.
