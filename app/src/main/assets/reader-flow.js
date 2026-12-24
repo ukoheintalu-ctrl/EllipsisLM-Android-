@@ -14,8 +14,13 @@ const ReaderFlow = {
     enabled(){return StateManager.data.globalSettings.finishStorySentences!==false;},
     setMax(value){const n=Number(value);if(![256,384,512,768,1024,1536].includes(n))return;StateManager.data.globalSettings.readerMaxTokens=n;StateManager.saveGlobalSettings();},
     setFinish(value){StateManager.data.globalSettings.finishStorySentences=!!value;StateManager.saveGlobalSettings();},
-    complete(text){
+    splitStatus(text){
         const t=String(text||'').trim();
+        const suffix=t.match(/(?:\s*\[STATE:[^\]\r\n]*\])+\s*$/i);
+        return suffix?{prose:t.slice(0,suffix.index).trim(),status:suffix[0].trim()}:{prose:t,status:''};
+    },
+    complete(text){
+        const t=this.splitStatus(text).prose;
         if(!t)return false;
         // Sentence punctuation followed by optional closing dialogue/Markdown marks.
         return /[.!?…][”’"'»\])}*_~`]*\s*$/u.test(t) && !/\b(?:Mr|Mrs|Ms|Dr|Prof|St|vs|e\.g|i\.e)\.[”’"'»\])}*_~`]*$/i.test(t);
@@ -71,8 +76,9 @@ const ReaderFlow = {
         return (a+(noSpace?'':sep)+b).trim();
     },
     async repair(text,state,signal,context='',allowTrim=true){
-        const original=String(text||'').trim();
-        if(!original||this.complete(original))return original;
+        const {prose:original,status}=this.splitStatus(text);
+        const restore=value=>status?(value+'\n'+status).trim():value;
+        if(!original||this.complete(original))return restore(original);
         let result=original;
         try{
             const raw=await APIService.callAI(this.tailPrompt(original,context),false,signal,true,{returnMeta:true,max_tokens:112,skipCharacterStops:true,readerAuxiliary:true,timeoutMs:45000});
@@ -81,12 +87,12 @@ const ReaderFlow = {
             suffix=String(suffix).trim().split(/\n\s*\n/)[0].slice(0,650);
             result=this.join(original,suffix);
             const complete=this.complete(result)?result:this.completePrefix(result);
-            if(complete.length>original.length && this.complete(complete))return complete;
+            if(complete.length>original.length && this.complete(complete))return restore(complete);
         }catch(e){if(signal?.aborted)throw e;console.warn('Story ending repair unavailable:',e.message);}
         // Never overwrite an existing saved fragment on manual repair failure.
-        if(!allowTrim)return original;
+        if(!allowTrim)return restore(original);
         const prefix=this.completePrefix(original);
-        return prefix.length>=8?prefix:original;
+        return restore(prefix.length>=8?prefix:original);
     },
     async completeTurn(prompt,state,signal,options={}){
         const local=state?.apiProvider==='koboldcpp';
@@ -98,9 +104,10 @@ const ReaderFlow = {
         data.limitReached=data.finishReason==='length';
         // One bounded repair pass, only for local story prose and only for unfinished text.
         // Respect stop/abort, preserve the original result if a follow-up is unavailable.
-        if(local&&this.enabled()&&text.length>=25&&!this.complete(text)){
+        if(local&&this.enabled()&&text&&!this.complete(text)){
             data.text=await this.repair(text,state,signal,'',true);
             data.repaired=data.text!==text;
+            if(!this.complete(data.text))throw Error('The model stopped before completing a sentence. Your action is still saved; retry with a larger response limit.');
         }
         return data;
     },
