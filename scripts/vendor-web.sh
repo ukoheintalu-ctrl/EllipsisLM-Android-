@@ -80,3 +80,7 @@ node ../../../../tests/agents.test.cjs index.html
 python3 ../../../../scripts/generation-optimize.py index.html
 node ../../../../tests/generation.test.cjs index.html
 node ../../../../tests/generation-transport.test.cjs index.html
+
+# Persistent local story memory and context-aware progression.
+python3 ../../../../scripts/memory-optimize.py index.html
+node ../../../../tests/story-memory.test.cjs index.html
