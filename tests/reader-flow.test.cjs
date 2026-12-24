@@ -29,6 +29,16 @@ const R=env.R,N=env.N;R.renderChoices=(_,key,options,status)=>renders.push({key,
  result=await R.completeTurn('story',state,new AbortController().signal,{});
  assert.equal(result.text,'A message arrives.');assert.equal(calls.length,2);
  answers=[Error('connection failed')];assert.equal(await R.repair('A message arrives. The light is',state,new AbortController().signal,'',false),'A message arrives. The light is');
+ answers=[{text:'The gate was'},{text:'closed.'}];calls=[];
+ assert.equal((await R.completeTurn('story',state,null)).text,'The gate was closed.');
+ assert.equal(calls.length,2);
+ answers=[{text:'The gate was'},{text:'still'}];calls=[];
+ await assert.rejects(R.completeTurn('story',state,null),/stopped before completing/);
+ assert.equal(calls.length,2);
+ answers=[{text:'The gate closes. [STATE: Health -1]'}];calls=[];
+ assert.equal((await R.completeTurn('story',state,null)).text,'The gate closes. [STATE: Health -1]');assert.equal(calls.length,1);
+ answers=[{text:'The gate was [STATE: Health -1]'},{text:'closed.'}];calls=[];
+ assert.equal((await R.completeTurn('story',state,null)).text,'The gate was closed.\n[STATE: Health -1]');assert.equal(calls.length,2);
  settings.finishStorySentences=false;answers=[{text:'A message arrives. The light is'}];calls=[];
  assert.equal((await R.completeTurn('story',state,new AbortController().signal,{})).text,'A message arrives. The light is');assert.equal(calls.length,1);settings.finishStorySentences=true;
  assert.equal(R.parseChoices('1. I examine the message.\n2. I alert my captain.\n3. I pause and plan.\n4. I call for assistance.').length,4);
