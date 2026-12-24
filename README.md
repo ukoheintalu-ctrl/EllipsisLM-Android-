@@ -77,3 +77,7 @@ Response Options (CYOA) now works in Fast, Balanced and Full when enabled for th
 ## Android 1.4 agent compatibility
 
 Fast and Balanced profiles keep compact prompts without disabling explicitly enabled agents. Local inference requests are serialized with foreground story and private-text requests first, CYOA next, and background updates last. Analysis, stats, and inventory are independently enabled. Journal and example dialogue are included in compact prompts. Director Mode remains experimental and requires multiple model calls per turn; enable it only if the extra latency is acceptable. Tests use mocked local model responses; physical phone testing is required. Back up stories/settings before replacing a debug-signed APK.
+
+## Android 1.5 generation compatibility
+
+All story length/style settings are applied across Fast, Balanced, and Full profiles, including Director scenes. Event Master participates in Director turns and keeps its instruction until a scene succeeds. Visual Master runs after the scene as a background task and honors the chance and image settings. User-edited CYOA, Director, scratchpad, objectivity, event and visual templates feed their respective calls. The automated test suite exercises 11,520 length/style/profile/agent combinations and additional mocked Director, Event and Visual flows; it does not benchmark or test a physical phone.
