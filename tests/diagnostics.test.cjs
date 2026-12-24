@@ -1,0 +1,72 @@
+const assert=require('node:assert/strict'),fs=require('fs'),path=require('path'),vm=require('vm');
+const p=process.argv[2]||'packaged/index.html',dir=path.dirname(p),html=fs.readFileSync(p,'utf8');
+for(const [id,wire] of [['diagnostics-menu','AppController.toggleMobileMenu(); Diagnostics.open();'],['diagnostics-settings','Diagnostics.open()']]){
+    assert.equal((html.match(new RegExp('id="'+id+'"','g'))||[]).length,1);assert(html.includes(wire));
+}
+assert(html.includes('src="./diagnostics.js"')&&html.includes('href="./diagnostics.css"'));
+const css=fs.readFileSync(path.join(dir,'diagnostics.css'),'utf8');assert(css.includes('100dvh')&&css.includes('min-height:44px')&&css.includes(':focus-visible'));
+const source=fs.readFileSync(path.join(dir,'diagnostics.js'),'utf8');
+assert(!/https?:\/\/(?!127\.0\.0\.1:5001)/.test(source),'diagnostics must use only loopback');
+const listeners={},storage=new Map(),fixture={storyId:'PRIVATE_STORY_ID',narrativeId:'PRIVATE_NARRATIVE_ID',apiProvider:'koboldcpp',responseLength:'long',responseStyle:'prose',koboldcpp_context_size:4096,enableResponseOptions:true,enableStats:true,system_prompt:'SECRET_PROMPT',koboldcpp_model:'/private/model.gguf',openRouterKey:'SECRET_KEY',chat_history:[{content:'PRIVATE_CHAT'}]};
+const frozen=JSON.stringify(fixture),g={mobilePerformance:'balanced',readerMaxTokens:768,finishStorySentences:true};
+const ctx=vm.createContext({console,Map,Set,WeakMap,Date,JSON,Math,Promise,setTimeout,clearTimeout,AbortController,DOMException,URL,TextEncoder,TextDecoder,ReadableStream,Response,performance,navigator:{userAgent:'Mozilla/5.0 (Android 15; PRIVATE_DEVICE_NAME) Chrome/133.0',hardwareConcurrency:8,deviceMemory:4},document:{querySelectorAll:()=>[{}]},StateManager:{getState:()=>fixture,data:{globalSettings:g}},UIManager:{RUNTIME:{}},NarrativeController:{RUNTIME:{}},localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)},window:{addEventListener:(k,fn)=>listeners[k]=fn,EllipsisNative:{},innerWidth:390,innerHeight:800,devicePixelRatio:2}});
+for(const f of ['mobile-edition.js','reader-flow.js','mobile-agents.js','generation-options.js','story-memory.js','reader-desk.js'])vm.runInContext(fs.readFileSync(path.join(dir,f),'utf8'),ctx);
+const repair=html.match(/repairTextEncoding\(text\) \{[\s\S]*?\n            \},/);
+assert(repair);vm.runInContext('const UTILITY={'+repair[0]+'};',ctx);
+vm.runInContext(source+'\nthis.D=Diagnostics;this.M=MobileAgents;this.S=StoryMemory;',ctx);
+const D=ctx.D,M=ctx.M,S=ctx.S;
+const actionResponse=JSON.stringify(['Open the door.','Inspect the platform.','Call the station guard.','Pocket the key.']);
+let requests=[];
+ctx.fetch=async (url,options)=>{
+    requests.push({url,method:options.method||'GET'});
+    assert(url.startsWith('http://127.0.0.1:5001/'));
+    if(url.endsWith('/v1/models'))return Response.json({data:[{id:'/private/SECRET_MODEL.gguf'}]});
+    if(url.endsWith('/api/extra/tokencount'))return Response.json({value:20});
+    const body=JSON.parse(options.body);assert(!body.messages[0].content.includes('PRIVATE_'));assert(body.max_tokens<=128);
+    const value=body.max_tokens===96?actionResponse:'The traveler checks the brass key. The station clock chimes. A door swings open.';
+    // Split both the UTF-8 payload and SSE framing across chunks.
+    const wire='data: '+JSON.stringify({choices:[{delta:{content:value.slice(0,20)}}]})+'\n\ndata: '+JSON.stringify({choices:[{delta:{content:value.slice(20)},finish_reason:'stop'}],usage:{completion_tokens:25}})+'\n\ndata: [DONE]\n\n';
+    const bytes=new TextEncoder().encode(wire);
+    return new Response(new ReadableStream({start(c){for(let i=0;i<bytes.length;i+=7)c.enqueue(bytes.slice(i,i+7));c.close();}}),{headers:{'content-type':'text/event-stream'}});
+};
+(async()=>{
+    assert.equal(D.checkAgents().metrics.generationCombinations,3840);
+    assert.equal(D.checkText().status,'pass');assert.equal(D.checkChoices().status,'pass');assert.equal(D.checkProgression().status,'pass');
+    console.log('PASS: 256 agent combinations, 3,840 length/style combinations, narrative advancement, completion, encoding and actual choice parser.');
+    const quick=await D.checkMemory(false,new AbortController().signal);assert.equal(quick.metrics.messages,150);
+    const cacheSize=S.archiveCache.size,page=S.historyPage;
+    const full=await D.checkMemory(true,new AbortController().signal);assert(full.metrics.words>=1000000);assert.equal(full.metrics.messages,5000);assert.equal(S.archiveCache.size,cacheSize);assert.equal(S.historyPage,page);
+    const stop=new AbortController();stop.abort();await assert.rejects(D.checkMemory(true,stop.signal),e=>e.name==='AbortError');
+    console.log('PASS: million-word synthetic history, archive retrieval, paging, append, cancellation and no active-cache mutation.');
+    let live=await D.generate('private','Synthetic fixture',128,new AbortController().signal,ctx.fetch);
+    assert.equal(live.metrics.completionTokens,25);assert.equal(live.metrics.streamFinished,true);assert(live.metrics.outputCharacters>0);assert.equal(live.metrics.tokenCountSource,'server-usage');
+    live=await D.generate('private','Synthetic fixture',128,new AbortController().signal,async()=>Response.json({choices:[{message:{content:'This is complete.'},finish_reason:'stop'}]}));
+    assert.equal(live.metrics.streamed,false);assert.equal(live.metrics.firstOutputMs,null);await D.countTokens(live,new AbortController().signal);assert.equal(live.metrics.tokenCountSource,'output-retokenized-estimate');assert.equal(live.metrics.completionTokens,20);
+    await assert.rejects(D.generate('private','Synthetic',128,new AbortController().signal,async()=>new Response('error',{status:503})),e=>e.httpStatus===503);
+    await assert.rejects(D.generate('private','Synthetic',128,new AbortController().signal,async()=>Response.json({choices:[]})),e=>e.diagnosticCode==='live-empty');
+    const cancel=new AbortController();const pending=D.generate('private','Synthetic',128,cancel.signal,(_,_o)=>new Promise((resolve,reject)=>_o.signal.addEventListener('abort',()=>reject(new DOMException('Aborted','AbortError')),{once:true})));cancel.abort();await assert.rejects(pending,e=>e.name==='AbortError');
+    console.log('PASS: local streaming split chunks, JSON fallback, server-reported and estimated token metrics, HTTP errors, empty output and cancellation.');
+    // User data and state never enter report; capture a real scheduler call outcome.
+    await M.dispatch({callAI:async()=>({text:'SECRET_GENERATED_TEXT'})},'SECRET_PROMPT',false,null,false,{mobileAgent:'choices'});
+    listeners.error({error:{name:'TypeError',message:'SECRET_ERROR_TEXT'},filename:'https://PRIVATE_URL/index.html',lineno:321,colno:10,target:ctx.window});
+    listeners.unhandledrejection({reason:{name:'Error',message:'SECRET_ERROR_TEXT',stack:'Error: SECRET_ERROR_TEXT\n at mystery (https://PRIVATE_URL/story-memory.js:42:11)'}});
+    await D.run('quick');
+    let report=D.report();assert.equal(report.testRun.state,'completed');assert.equal(report.testRun.results.length,8);
+    assert.equal(report.testRun.results.find(x=>x.id==='connection').status,'pass');
+    assert.equal(report.testRun.results.find(x=>x.id==='storage').status,'warn'); // Node has no real IndexedDB.
+    assert.equal(report.runtimeSinceWebViewOpen.requestTimings.at(-1).agent,'choices');
+    assert.equal(report.runtimeSinceWebViewOpen.errorCategories.length,2);assert.equal(report.runtimeSinceWebViewOpen.errorCategories[0].component,'index.html');assert.equal(report.runtimeSinceWebViewOpen.errorCategories[0].line,321);assert.equal(report.runtimeSinceWebViewOpen.errorCategories[1].component,'story-memory.js');assert.equal(report.runtimeSinceWebViewOpen.errorCategories[1].line,42);
+    // Full suite with a mocked local model, preserving the real story and settings.
+    await D.run('full');report=D.report();assert.equal(report.testRun.state,'completed');assert.equal(report.testRun.results.length,10);
+    for(const id of ['agents','text','choices','progression','memory','connection','benchmark','liveChoices'])assert.equal(report.testRun.results.find(x=>x.id===id).status,'pass',id);
+    assert.equal(report.testRun.results.find(x=>x.id==='liveChoices').metrics.validChoices,4);
+    assert.equal(M.busy,false);assert.equal(JSON.stringify(fixture),frozen);
+    for(const secret of ['PRIVATE_STORY_ID','PRIVATE_NARRATIVE_ID','SECRET_PROMPT','SECRET_KEY','PRIVATE_CHAT','SECRET_GENERATED_TEXT','SECRET_ERROR_TEXT','SECRET_MODEL','PRIVATE_DEVICE_NAME','PRIVATE_URL','/private/model.gguf','The traveler checks'])assert(!JSON.stringify(report).includes(secret),secret);
+    assert(storage.size===1);
+    console.log('PASS: quick/full orchestration, mock local model connection and choices, privacy redaction, session metrics, persisted report, unchanged story and scheduler released.');
+    M.busy=true;await D.run('quick');assert.equal(D.report().testRun.results.at(-1).status,'skip');assert.equal(M.busy,true);M.busy=false;
+    const before=requests.length;const interrupted=D.run('full');D.stop();await interrupted;assert(D.report().testRun.state==='cancelled');assert.equal(requests.length,before);
+    console.log('PASS: busy scheduler is not interrupted; Stop prevents further requests.');
+    for(const match of html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi))if(match[1].trim())new vm.Script(match[1]);
+    console.log('PASS: actual packaged inline JavaScript syntax and both diagnostics entry points.');
+})().catch(e=>{console.error(e);process.exitCode=1;});
