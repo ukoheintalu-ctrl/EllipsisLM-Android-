@@ -85,3 +85,9 @@ Fast and Balanced profiles keep compact prompts without disabling explicitly ena
 ## Android 1.5 generation compatibility
 
 All story length/style settings are applied across Fast, Balanced, and Full profiles, including Director scenes. Event Master participates in Director turns and keeps its instruction until a scene succeeds. Visual Master runs after the scene as a background task and honors the chance and image settings. User-edited CYOA, Director, scratchpad, objectivity, event and visual templates feed their respective calls. The automated test suite exercises 11,520 length/style/profile/agent combinations and additional mocked Director, Event and Visual flows; it does not benchmark or test a physical phone.
+
+### Android 1.8 — long World Discovery setup
+
+All five setup fields accept 1,000 words each, including multiline text. Live counters flag over-limit text without deleting it. All input is saved in story metadata and retrievable setup lore. The first three short public topics are searched initially; additional recognized public terms can be looked up during reading. Local opening generation uses balanced excerpts to stay within the configured context window.
+
+The shared Expand editor action is available on narrative authoring text fields across the UI (character profiles, lore, prompts, scenarios, example dialogue, notes, and custom actions). Existing unrestricted editors remain unrestricted. The custom CYOA action no longer has the old 4,000-character cap.
