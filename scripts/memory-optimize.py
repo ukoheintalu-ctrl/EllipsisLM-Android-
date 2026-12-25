@@ -56,8 +56,6 @@ replace('                // 5. Generate HTML\n                // --- Current Sce
 replace('                if (scenarioEntry && scenarioEntry.content) {', '                if (historyPage.start===0 && scenarioEntry && scenarioEntry.content) {')
 replace("                chatWindow.innerHTML = scenarioBannerHTML + (state.chat_history || [])\n                    .map((msg, index) => {\n                        // Guard against undefined messages during array mutation (Undo/Splice)\n                        if (!msg) return '';\n                        return UIComponents.MessageBubble(msg, index, state);\n                    })\n                    .join('');", "                chatWindow.innerHTML = scenarioBannerHTML + StoryMemory.pageControl(historyPage,'top') + (state.chat_history || []).slice(historyPage.start,historyPage.end)\n                    .map((msg, index) => {\n                        if (!msg) return '';\n                        return UIComponents.MessageBubble(msg, historyPage.start+index, state);\n                    })\n                    .join('') + StoryMemory.pageControl(historyPage,'bottom');")
 p.write_text(s,encoding='utf-8')
-bridge=p.parent/'android-free.js'; b=bridge.read_text(encoding='utf-8')
-old="['/v1/models','/api/v1/model','/v1/chat/completions','/api/extra/abort']"
-if b.count(old)!=1:raise RuntimeError('Kobold transport allowlist anchor missing')
-bridge.write_text(b.replace(old,"['/v1/models','/api/v1/model','/v1/chat/completions','/api/extra/abort','/api/extra/tokencount']"),encoding='utf-8')
+# The final transport source already includes the tokenizer endpoint.
+assert '/api/extra/tokencount' in (p.parent/'android-free.js').read_text(encoding='utf-8')
 print('PASS: story memory, prompt and transport integration')
