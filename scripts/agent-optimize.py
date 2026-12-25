@@ -149,8 +149,8 @@ a=a.replace(anchor,'''        if(typeof MobileAgents!=='undefined'){
         }
 '''+anchor)
 m.write_text(a)
-m=p.parent/'reader-flow.js'; a=m.read_text(); assert 'max_tokens:192,skipCharacterStops:true,readerAuxiliary:true,timeoutMs:45000' in a
-m.write_text(a.replace('max_tokens:192,skipCharacterStops:true,readerAuxiliary:true,timeoutMs:45000',"max_tokens:192,skipCharacterStops:true,readerAuxiliary:true,timeoutMs:90000,mobileAgent:'choices'"))
+# The current ReaderFlow is versioned as source, not a legacy build input.
+assert "mobileAgent:'choices'" in (p.parent/'reader-flow.js').read_text()
 # Final UI/context and Director integration fixes.
 s=p.read_text()
 replace('limit = 18432;\n                    providerName = \'KoboldCPP\';','limit = Math.max(1024,Number(state.koboldcpp_context_size)||4096);\n                    providerName = \'KoboldCPP\';',1)
