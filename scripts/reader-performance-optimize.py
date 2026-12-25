@@ -23,8 +23,8 @@ replace(old,new)
 # Real analyzer templates retain their instructions. Trim only input prose/state,
 # and leave all user options independent.
 replace('''                    const prompt = `You are an analysis engine. Analyze the TEXT.''','''                    if(state.apiProvider==='koboldcpp'){
-                        text=MobileAgents.compactText(text,2400);
-                        currentStateContext=MobileAgents.compactText(currentStateContext,1600);
+                        text=MobileAgents.compactText(text,1650);
+                        currentStateContext=MobileAgents.compactText(currentStateContext,1100);
                     }
                     const prompt = `You are an analysis engine. Analyze the TEXT.''')
 replace("const staticLore = (state.static_entries || []).map(e => `${e.title}: ${e.content}`).join('\\n').slice(0,MobileEdition.isFast(state)?1600:50000);","const staticLore = state.apiProvider==='koboldcpp'?MobileAgents.relevantLore(state.static_entries,chars.map(c=>c.name).join(' '),2000):(state.static_entries || []).map(e => `${e.title}: ${e.content}`).join('\\n').slice(0,50000);")
