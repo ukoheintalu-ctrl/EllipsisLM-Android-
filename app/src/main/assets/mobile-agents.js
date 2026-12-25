@@ -132,7 +132,7 @@ const MobileAgents = {
                 j.queuedAt=this.clock();this.queue.push(j);
                 // Give the native HTTP cancellation time to close its stream.
                 await new Promise(r=>setTimeout(r,120));
-            }else{this.recordTiming(j,started,e?.name==='AbortError'?'cancelled':e?.name==='TimeoutError'?'timeout':e?.name==='TypeError'?'network-or-runtime':'error',opts);j.reject(e);}
+            }else{this.recordTiming(j,started,e?.name==='AbortError'?'cancelled':(e?.name==='TimeoutError'||/timed? out|timeout/i.test(e?.message||''))?'timeout':(e?.name==='TypeError'||/connection|network|failed to fetch/i.test(e?.message||''))?'network-or-runtime':'error',opts);j.reject(e);}
         }finally{
             j.signal?.removeEventListener('abort',propagate);this.active=null;this.busy=false;
             if(this.priority(j.agent)<2)this.holdUntil=Math.max(this.holdUntil,this.clock()+1800);
