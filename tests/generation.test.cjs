@@ -20,7 +20,7 @@ const ctx=vm.createContext({console:{log(){},warn(){},error(){},group(){},groupC
  UIManager:{isImageGenEnabled:()=>imagesEnabled,showLoadingSpinner(){},hideLoadingSpinner(){},showNotification(){},renderChat(){rendered++},showTypingIndicator(){},hideTypingIndicator(){}},
  DBService:{async saveImage(){}},ImageGenerationService:{async generateImage(){imageCalls++;if(failImage)throw Error('offline');return {size:123}}}
 });
-vm.runInContext(['generation-options.js','mobile-agents.js','mobile-edition.js','reader-flow.js'].map(code).join('\n')+'\nglobalThis.G=GenerationOptions;globalThis.A=MobileAgents;globalThis.M=MobileEdition;globalThis.R=ReaderFlow;',ctx);
+vm.runInContext(['generation-options.js','mobile-agents.js','mobile-edition.js','reader-flow.js','story-memory.js'].map(code).join('\n')+'\nglobalThis.G=GenerationOptions;globalThis.A=MobileAgents;globalThis.M=MobileEdition;globalThis.R=ReaderFlow;',ctx);
 const {G,A,M,R}=ctx;
 function method(name,last=false){const start=html.indexOf('            '+name);assert(start>=0,name);const end=last?html.indexOf('\n            }\n        };',start)+14:html.indexOf('\n            },',start)+14;assert(end>start,name);return html.slice(start,end);}
 function object(name){let start=html.indexOf('        const '+name+' = {');assert(start>=0);let end=html.indexOf('\n        };',start)+11;return html.slice(start,end);}
