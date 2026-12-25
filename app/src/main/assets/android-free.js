@@ -11,16 +11,27 @@
         if (!native) return Promise.reject(new Error('Native Android service is unavailable.'));
         const id=uid();
         return new Promise((resolve,reject) => {
-            pending.set(id,{resolve,reject});
-            native.postMessage(JSON.stringify({id,action,...payload}));
+            // A document picker may legitimately wait for the user. Other
+            // bridge calls must release their pending entry on failure/timeout.
+            const timer=action==='saveFinish'?null:setTimeout(()=>{
+                if(pending.delete(id))reject(new Error('Android operation timed out.'));
+            },action.startsWith('storyMemory')?20000:30000);
+            const clear=()=>{if(timer!==null)clearTimeout(timer);};
+            pending.set(id,{resolve:v=>{clear();resolve(v);},reject:e=>{clear();reject(e);}});
+            try{native.postMessage(JSON.stringify({id,action,...payload}));}
+            catch(e){pending.delete(id);clear();reject(e);}
         });
     }
     function finish(s,id,error) {
         streams.delete(id);
         if (s.signal) s.signal.removeEventListener('abort',s.abort);
-        if (error) {
-            if (s.controller) s.controller.error(error); else s.reject(error);
-        } else if(s.controller) s.controller.close();
+        // A consumer may already have cancelled/closed its ReadableStream.
+        // Never allow that race to prevent native socket cancellation.
+        try{
+            if(error){if(s.controller)s.controller.error(error);else s.reject(error);}
+            else if(s.controller)s.controller.close();
+            else if(!s.headers)s.reject(new Error('Local response ended before headers.'));
+        }catch{}
     }
     if(native) native.onmessage = ({data}) => {
         let msg; try { msg=JSON.parse(data); } catch { return; }
@@ -29,14 +40,21 @@
             const s=streams.get(msg.id);
             if(!s)return;
             if(msg.event==='koboldHeaders') {
-                const body = new ReadableStream({start(controller){s.controller=controller;}, cancel(){s.abort();}});
-                s.resolve(new Response(body,{status:msg.status,headers:{'Content-Type':msg.contentType}}));
+                if(s.headers)return;s.headers=true;
+                try{
+                    const empty=[204,205,304].includes(msg.status);
+                    const body=empty?null:new ReadableStream({start(controller){s.controller=controller;},cancel(){s.abort();}});
+                    s.resolve(new Response(body,{status:msg.status,headers:{'Content-Type':msg.contentType}}));
+                }catch(e){finish(s,msg.id,e);s.reject(e);}
             } else if(msg.event==='koboldChunk' && s.controller) {
-                s.controller.enqueue(Uint8Array.from(atob(msg.data),c=>c.charCodeAt(0)));
+                try{s.controller.enqueue(Uint8Array.from(atob(msg.data),c=>c.charCodeAt(0)));}catch(e){s.abort();}
             } else if(msg.event==='koboldEnd') finish(s,msg.id);
             else if(msg.event==='koboldError') finish(s,msg.id,new TypeError(msg.detail));
             return;
         }
+        // Native validation errors arrive as ordinary bridge replies.
+        const stream=streams.get(msg.id);
+        if(stream&&!msg.ok){finish(stream,msg.id,new TypeError(msg.detail||'Local request rejected.'));return;}
         const p=pending.get(msg.id);
         if(p){pending.delete(msg.id);msg.ok?p.resolve(msg.detail):p.reject(new Error(msg.detail));}
     };
@@ -53,7 +71,7 @@
             streams.set(id,s);
             if(signal?.aborted){s.abort();return;}
             signal?.addEventListener('abort',s.abort,{once:true});
-            native.postMessage(JSON.stringify({id,action:'kobold',path:url.pathname,method,body:body||''}));
+            try{native.postMessage(JSON.stringify({id,action:'kobold',path:url.pathname,method,body:body||''}));}catch(e){finish(s,id,e);}
         });
     }
     const assertAllowed=(_settings,model,modality='text')=>{
@@ -74,15 +92,10 @@
         const url=new URL(typeof input==='string'||input instanceof URL?String(input):input.url,window.location.href);
         const method=(init.method||(input instanceof Request?input.method:'GET')).toUpperCase();
         if(url.protocol==='http:' && ['localhost','127.0.0.1'].includes(url.hostname) && url.port==='5001'){
-            // These read-only metadata endpoints are intentionally separate
-            // from native inference. Use WebView loopback only; old native
-            // APKs do not allow them. CORS/mixed-content failures fall back
-            // to a conservative explicit unverified context.
-            if(method==='GET'&&!url.search&&['/api/extra/true_max_context_length','/api/v1/config/max_context_length'].includes(url.pathname)){
-                return originalFetch(url.href,{method:'GET',signal:init.signal,credentials:'omit',redirect:'error',cache:'no-store'});
-            }
-            if(!['/v1/models','/api/v1/model','/v1/chat/completions','/api/extra/abort','/api/extra/tokencount'].includes(url.pathname)||url.search)
-                throw new Error('Only local KoboldCPP text inference is available.');
+            const getPaths=['/v1/models','/api/v1/model','/api/extra/true_max_context_length','/api/v1/config/max_context_length'];
+            const postPaths=['/v1/chat/completions','/api/extra/abort','/api/extra/tokencount'];
+            if(url.search||url.hash||url.username||url.password||!(method==='GET'&&getPaths.includes(url.pathname)||method==='POST'&&postPaths.includes(url.pathname)))
+                throw new Error('Only local KoboldCPP text inference and read-only model metadata are available.');
             return localFetch(url,method,init.body,init.signal);
         }
         if(url.protocol==='http:')throw new Error('Only HTTPS services and on-device KoboldCPP are permitted.');
