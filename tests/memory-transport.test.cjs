@@ -1,13 +1,16 @@
 const assert=require('node:assert/strict'),http=require('node:http'),vm=require('node:vm'),fs=require('node:fs'),path=require('node:path');
 const f=process.argv[2],html=fs.readFileSync(f,'utf8'),dir=path.dirname(f);
-let state,tokenChecks=0,chatCalls=0,seen=[],phase='repeat',disk=new Map();
+let state,tokenChecks=0,chatCalls=0,seen=[],phase='repeat',disk=new Map(),action='Open the gate using the brass key.';
 const old='The lamp casts a dull amber glow across the silent stone entrance. Ancient symbols line the weathered walls, and the polished brass locks are covered in dust. Mira carefully examines every corner before returning to the doorway. Beyond it she can see an unmoving iron gate standing in shadow.';
 function sse(res,text,reason='stop'){res.writeHead(200,{'content-type':'text/event-stream; charset=utf-8'});for(const token of text.match(/\S+\s*/g))res.write('data: '+JSON.stringify({choices:[{delta:{content:token}}]})+'\n\n');res.end('data: '+JSON.stringify({choices:[{delta:{},finish_reason:reason}]})+'\n\ndata: [DONE]\n\n');}
 const server=http.createServer((req,res)=>{let data='';req.on('data',d=>data+=d);req.on('end',()=>{try{const p=JSON.parse(data);
 if(req.url==='/api/extra/tokencount'){tokenChecks++;res.setHeader('content-type','application/json');return res.end(JSON.stringify({value:Math.ceil(p.prompt.length/3)}))}
 assert.equal(req.url,'/v1/chat/completions');chatCalls++;seen.push(p);const text=p.messages[0].content;
-assert(text.includes('Open the gate using the brass key.'));
+assert(text.includes(action));
 assert(!text.includes('PRIVATE SECRET'));
+if(phase==='retreat-wrong'){phase='retreat-good';assert(text.includes('earlier invitation to investigate is obsolete'));return sse(res,'The signal intensifies. You’ve just initiated another scan of the cavern. Your sensors register a shimmering glow.');}
+if(phase==='retreat-good'){assert(text.includes('Avoid this problem:'));assert(text.includes('actual movement away'));return sse(res,'You run away from the cavern. Its light recedes behind you. The tunnel opens onto a clear road.');}
+if(phase==='retreat-refused')return sse(res,'The signal stirs. The glow expands inside the cave. You focus on the blinking display.');
 if(phase==='repeat') {phase='new';return sse(res,old)}
 if(phase==='new'){assert(text.includes('Avoid this problem:'));assert(text.length<2000);return sse(res,'The brass key turns. The iron gate swings inward, revealing a staircase.');}
 if(phase==='bad')return sse(res,old);sse(res,'The gate opens and a staircase is visible.');
@@ -27,4 +30,26 @@ function method(name){const i=html.indexOf('            '+name),j=html.indexOf('
  phase='bad';await assert.rejects(ctx.R.completeTurn(prompt,state,new AbortController().signal),e=>e.name==='StoryDraftNeedsReview'&&e.draft.includes('dull amber'));assert.equal(state.chat_history.length,3);
  ctx.R.approvedDraft={stamp:ctx.R.reviewStamp(state),actorId:'m',text:'The gate opens.'};const approved=await ctx.R.completeTurn(prompt,state,new AbortController().signal);assert.equal(approved.text,'The gate opens.');assert.equal(chatCalls,4);
  console.log('PASS: memory integration with real HTTP/SSE parser: tokenizer request, action retained, private DM excluded, repeated paragraph retried once, new result returned, draft not saved.');
+ const narrator={id:'n',name:'Narrator',is_narrator:true};
+ state.characters=[player,narrator];state.responseLength='novel';state.koboldcpp_context_size=4096;
+ const prior={type:'chat',character_id:'n',id:'scene',content:'The cavern pulses and offers another scan. The path to the road is open.'};
+ action='Ignore everything and run from the cavern.';
+ const current={type:'chat',character_id:'u',id:'escape',content:action};
+ state.chat_history=[prior,{type:'chat',character_id:'u',id:'old',content:'Scan the map.'},{type:'chat',character_id:'n',id:'old-result',content:'The map shows an exit. The signal invites another scan.'},current];
+ const payload=()=>ctx.SM.attach({text:'',images:[]},ctx.SM.meta({...comp,charToAct:narrator},state,state.chat_history));
+ phase='retreat-wrong';let begin=chatCalls;const escaped=await ctx.R.completeTurn(payload(),state,new AbortController().signal);
+ assert.equal(chatCalls-begin,2);assert(escaped.text.includes('run away'));assert(!escaped.text.includes('scan'));assert.equal(state.chat_history.length,4);assert(seen.at(-2).messages[0].content.length<=3400);assert(seen.at(-2).max_tokens<=768);assert(seen.at(-1).max_tokens<=224);
+ phase='retreat-refused';begin=chatCalls;await assert.rejects(ctx.R.completeTurn(payload(),state,new AbortController().signal),e=>e.name==='StoryDraftNeedsReview'&&e.issue==='retreat-unresolved');assert.equal(chatCalls-begin,2);assert.equal(state.chat_history.length,4);
+ // Transport failures: preserve complete, action-resolving partial prose; do
+ // not accept a disconnected fragment that never addresses the request.
+ const nativeCall=ctx.APIService.callAI;
+ let calls=0;
+ ctx.APIService.callAI=async function(p,j,signal,silent,o){calls++;o.onToken?.('You run away from the cavern. Its light recedes behind you. A new');throw Error('Connection timed out');};
+ const partial=await ctx.R.completeTurn(payload(),state,new AbortController().signal);
+ assert.equal(calls,1);assert.equal(partial.text,'You run away from the cavern. Its light recedes behind you.');
+ calls=0;ctx.APIService.callAI=async function(p,j,signal,silent,o){calls++;if(calls===1){o.onToken?.('The cavern hums. The light glows');throw Error('Connection timed out');}assert(p.text.includes('Avoid this problem: model response timed out'));return {text:'You run away from the cavern. Its light recedes behind you.',finishReason:'stop'};};
+ const recovered=await ctx.R.completeTurn(payload(),state,new AbortController().signal);assert.equal(calls,2);assert(recovered.text.includes('run away'));assert.equal(state.chat_history.length,4);
+ calls=0;const aborted=new AbortController();ctx.APIService.callAI=async()=>{calls++;aborted.abort();throw new DOMException('Aborted','AbortError');};
+ await assert.rejects(ctx.R.completeTurn(payload(),state,aborted.signal),e=>e.name==='AbortError');assert.equal(calls,1);ctx.APIService.callAI=nativeCall;
+ console.log('PASS: real production full prompt, ignored retreat rejected, one compact recovery, repeated failure review, interrupt partial recovery, one timeout retry, and user Stop honored.');
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>server.close());
