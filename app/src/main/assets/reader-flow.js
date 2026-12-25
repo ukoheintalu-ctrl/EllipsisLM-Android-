@@ -105,7 +105,7 @@ const ReaderFlow = {
         const text=String(data.text||'').trim();
         data.limitReached=data.finishReason==='length';
         // Validate the uncommitted draft before spending another model call finishing it.
-        if(typeof options.validateDraft==='function'&&text){const issue=options.validateDraft(text);if(issue){data.invalidDraft=issue;return data;}}
+        if(typeof options.validateDraft==='function'){const issue=text?options.validateDraft(text):'empty reply';if(issue){data.invalidDraft=issue;return data;}}
         // One bounded repair pass, only for local story prose and only for unfinished text.
         // Respect stop/abort, preserve the original result if a follow-up is unavailable.
         if(local&&this.enabled()&&text&&!this.complete(text)){
@@ -114,6 +114,7 @@ const ReaderFlow = {
             // than generating a second slow request. Short passages still get repair.
             data.text=prefix.length>=500&&prefix.length>=text.length*.90&&text.length-prefix.length<=180?prefix:await this.repair(text,state,signal,'',true);
             data.repaired=data.text!==text;
+            if(!this.complete(data.text)&&typeof options.validateDraft==='function'){data.invalidDraft='incomplete ending';return data;}
             if(!this.complete(data.text))throw Error('The model stopped before completing a sentence. Your action is still saved; retry with a larger response limit.');
         }
         data.text=GenerationOptions.limit(data.text||text,state);
@@ -195,6 +196,51 @@ const ReaderFlow = {
         const custom=GenerationOptions.custom(state,'prompt_response_options_gen',{context:prior,last_response:latest,user_character:char?.name||'the player'});
         if(custom)return custom+'\nReturn ONLY four numbered short actions or spoken lines (6–14 words). No labels, Markdown, explanations, intentions, or outcomes.';
         return 'Suggest four distinct, plausible next actions for '+(char?.name||'the player')+' in the original interactive story. Each option is ONLY a direct action or spoken line, 6–14 words, based on the newest event. Never include a category, label, Markdown, rationale, intention, feelings, explanation or outcome. Do not repeat a completed action. Output exactly four numbered lines (1. … 2. … 3. … 4. …).\nCompleted player actions (do not repeat):\n'+prior+'\nLatest scene ending:\n'+String(last.content||'').slice(-1800)+'\nFour choices:';
+    },
+    reviewStamp(state){
+        const h=state?.chat_history||[],last=h.at(-1);
+        return JSON.stringify([state?.id||state?.storyId||'',state?.narrativeId||'',h.length,last?.id||last?.timestamp||'',String(last?.content||'')]);
+    },
+    takeApproved(state,actorId){
+        const p=this.approvedDraft;if(!p)return null;
+        this.approvedDraft=null;
+        if(p.stamp!==this.reviewStamp(state)||p.actorId!==actorId)return null;
+        try{Diagnostics.recordProgression('approved','author-approved');}catch{}
+        return p.text;
+    },
+    takeCompactRetry(state,actorId){
+        const p=this.compactRetry;if(!p)return false;this.compactRetry=null;
+        return p.stamp===this.reviewStamp(state)&&p.actorId===actorId;
+    },
+    renderReview(container,draft,callbacks){
+        if(!container)return;
+        container.replaceChildren();container.classList.remove('hidden');
+        const panel=document.createElement('section');panel.className='reader-choice-panel reader-draft-review';
+        const title=document.createElement('strong');title.textContent='Review the AI draft';
+        const detail=document.createElement('p');detail.className='reader-choice-status';detail.textContent='Your action is saved. The AI draft may repeat the scene or ignore your action. Edit it, use it anyway, or retry with a shorter prompt.';
+        const box=document.createElement('textarea');box.rows=4;box.value=String(draft||'');box.setAttribute('aria-label','Edit AI draft');box.style.cssText='width:100%;min-height:90px;max-height:180px;background:#191b1d;border:1px solid #53595f;color:inherit;border-radius:6px;padding:8px;resize:vertical;';
+        const controls=document.createElement('div');controls.style.cssText='display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;';
+        const accept=document.createElement('button');accept.type='button';accept.className='reader-primary';accept.textContent='Use this draft';accept.disabled=!box.value.trim();box.oninput=()=>accept.disabled=!box.value.trim();
+        accept.onclick=()=>{const t=box.value.trim();if(t)callbacks.accept(t);};
+        const retry=document.createElement('button');retry.type='button';retry.className='reader-primary';retry.textContent='Retry action';retry.onclick=()=>callbacks.retry();
+        controls.append(retry,accept);panel.append(title,detail,box,controls);container.append(panel);
+    },
+    showDraftReview(controller,error,request){
+        const state=request.state,stamp=request.stamp||this.reviewStamp(state),actorId=error.actorId||request.actorId;
+        if(!actorId||ReactiveStore.state!==state||stamp!==this.reviewStamp(state))return false;
+        const container=document.getElementById('response-options-container');if(!container)return false;
+        this.cancelChoices();
+        const valid=()=>ReactiveStore.state===state&&stamp===this.reviewStamp(state)&&!controller.RUNTIME.activeRequestAbortController&&!UIManager.RUNTIME.streamingInterval;
+        const run=()=>controller.triggerAIResponse(actorId,request.userMessage||'',!!request.isAfterMove,request.targetIndex??null,null,request.userImages||[]);
+        this.renderReview(container,error.draft,{accept:text=>{
+            if(!valid())return;controller._clearResponseOptions();
+            this.approvedDraft={stamp,actorId,text};run();
+        },retry:()=>{
+            if(!valid())return;controller._clearResponseOptions();
+            this.compactRetry={stamp,actorId};run();
+        }});
+        controller.updateChatInputShrinkState();
+        return true;
     },
     renderChoices(controller,key,options,status,fixture=null){
         const container=fixture?.container||document.getElementById('response-options-container');if(!container)return;
