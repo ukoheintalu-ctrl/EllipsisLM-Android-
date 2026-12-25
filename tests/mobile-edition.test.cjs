@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
 const htmlPath=process.argv[2]||'app/src/main/assets/index.html';
 const html=fs.readFileSync(htmlPath,'utf8');
-const lib=fs.readFileSync(path.join(path.dirname(htmlPath),'mobile-edition.js'),'utf8');
+const lib=['generation-options.js','mobile-edition.js'].map(n=>fs.readFileSync(path.join(path.dirname(htmlPath),n),'utf8')).join('\n');
 let id=0, settings={mobilePerformance:'fast'};
 const env=vm.createContext({console, URL, Date, StateManager:{data:{globalSettings:settings}}, ReactiveStore:{getCharacter:id=>({name:id==='a'?'Mira':'Player'})}, UTILITY:{uuid:()=>String(++id),getDefaultUserCharacter:()=>({id:'player',name:'Player',is_user:true,is_active:true}),getDefaultStorySettings:()=>({}),truncateShortDescription:s=>s.slice(0,100),stripThinking:s=>s}, UIManager:{}});
 // Exercise the *actual* bundled V2 converter, rather than a mock converter.
