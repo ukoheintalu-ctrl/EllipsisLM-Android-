@@ -59,5 +59,12 @@
             active = false;
         }
     }
-    window.EllipsisPollinations = Object.freeze({generate, dimensions});
+    async function trackedGenerate(prompt,options={}){
+        const started=performance.now(),[width,height]=dimensions(options.width,options.height);
+        let outcome='error',bytes=null,mime=null;
+        try{const blob=await generate(prompt,options);outcome='success';bytes=blob.size;mime=blob.type;return blob;}
+        catch(e){const detail=String(e?.message||'');outcome=/limit|wait |already generating/i.test(detail)?'rate-limited':/timed out/i.test(detail)?'timeout':/reach|internet/i.test(detail)?'network':/HTTP|unavailable/i.test(detail)?'provider-error':/supported image|oversized|empty/i.test(detail)?'invalid-image':'error';throw e;}
+        finally{try{if(typeof Diagnostics!=='undefined')Diagnostics.recordImage({provider:'pollinations',outcome,elapsedMs:performance.now()-started,width,height,bytes,mime});}catch{}}
+    }
+    window.EllipsisPollinations = Object.freeze({generate:trackedGenerate, dimensions});
 })();
