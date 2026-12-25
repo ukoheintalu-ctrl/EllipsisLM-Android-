@@ -106,31 +106,16 @@ replace('const el = document.getElementById(\'event-master-prob-value\');\n     
 replace("'event_master_prompt', 'responseLength', 'geminiModel'","'event_master_prompt', 'responseLength', 'responseStyle', 'geminiModel'",1)
 # Move all master context off private DM and preserve custom prompt choices after cache change.
 p.write_text(s)
-# Reader: length and style rules applied to every actual narrative generation, including Full and Director.
-m=p.parent/'reader-flow.js';a=m.read_text()
-a=r(a,"const target=opening?256:profile==='full'?configured:(profile==='balanced'?balanced:fast)[length]||384;","const full={short:256,medium:512,normal:configured,long:1024,novel:1536};\n        const target=opening?Math.min(256,full[length]||256):((profile==='full'?full:profile==='balanced'?balanced:fast)[length]||384);")
-a=r(a,"const instruction='\\n\\nWriting budget: aim for about '+words+' words or fewer. Finish on a complete sentence with natural punctuation and a clear point for the player to act. Do not leave an unfinished sentence. Do not list action choices in the story text.\\n';","const instruction='\\n\\n### GENERATION SETTINGS\\n'+GenerationOptions.lengthRule(state)+' '+GenerationOptions.styleRule(state)+' '+(state.apiProvider==='koboldcpp'?'Writing budget: aim for about '+words+' words or fewer. ':'')+'Finish on a complete sentence with natural punctuation and a clear point for the player to act. Do not leave an unfinished sentence. Do not list action choices in the story text.\\n';")
-a=r(a,"if(MobileEdition.isFast(state)){\n            const ctx=","if(state.apiProvider==='koboldcpp'){\n            const ctx=")
-a=r(a,"const input=local?this.guidance(prompt,state,tokens):prompt;","const input=this.guidance(prompt,state,tokens||768);")
-a=r(a,"        return data;\n    },\n    lastAI", "        data.text=GenerationOptions.limit(data.text||text,state);\n        return data;\n    },\n    lastAI")
-a=r(a,"last.id||last.timestamp||'',String(last.content||'')","last.id||last.timestamp||'',String(last.content||''),state.prompt_response_options_gen||''")
-a=r(a,"        return 'Suggest four distinct, plausible next actions", """        const latest=String(last.content||'').slice(-1800);
-        const custom=GenerationOptions.custom(state,'prompt_response_options_gen',{context:prior,last_response:latest,user_character:char?.name||'the player'});
-        if(custom)return custom+'\\nReturn ONLY four numbered short actions or spoken lines (6–14 words). No labels, Markdown, explanations, intentions, or outcomes.';
-        return 'Suggest four distinct, plausible next actions""")
-m.write_text(a)
+# ReaderFlow now contains the final generation rules in tracked source.
+assert 'GenerationOptions.lengthRule(state)' in (p.parent/'reader-flow.js').read_text()
 # Compact prompt: event is included even alongside directives and style settings.
 m=p.parent/'mobile-edition.js';a=m.read_text()
 start=a.index('        const instruction=');end=a.index('\n        const anchor=',start)
 a=a[:start]+"""        const instruction=(clean(c.customInstruction)||('Write the next response for '+c.charToAct.name+'. Stay in character.'+(c.isForUser?' Write only for the selected player.':' Do not write actions or dialogue for the player.')))+(c.event_master_prompt&&!c.isDirectMessage?'\\nSecret plot event (incorporate naturally): '+cut(c.event_master_prompt,450):'')+(c.isDirectMessage?'\\nRespond as a brief private message.':'');"""+a[end:]
 a=r(a,"+(state.responseLength==='long'||state.responseLength==='novel'?'Use the available space for immersive prose.':'Write a concise, engaging continuation.')","+(c.isDirectMessage?'Write a natural private message.':GenerationOptions.lengthRule(state)+' '+GenerationOptions.styleRule(state))")
 m.write_text(a)
-# Avoid referencing GenerationOptions in older pre-patch tests; scripts after this patch load it.
-m=p.parent/'mobile-agents.js';a=m.read_text()
-a=r(a,"return agent==='turnAnalysis' ? f.analysis||f.stats||f.journal : !agent || f[agent]!==false;", "return agent==='turnAnalysis' ? f.analysis||f.stats||f.journal : agent==='event'?GenerationOptions.chance(s.event_master_probability)>0:agent==='visual'||agent==='visualManual'?GenerationOptions.visualEnabled(s,agent==='visualManual'):!agent || f[agent]!==false;")
-a=r(a,"j.agent==='text'||j.agent==='director'?0","j.agent==='text'||j.agent==='director'||j.agent==='event'||j.agent==='eventManual'?0")
-a=r(a,"choices:192,text:256","choices:192,text:256,event:192,eventManual:192,visual:192,visualManual:192,director:256")
-m.write_text(a)
+# Scheduler rules are maintained directly in the current MobileAgents source.
+assert 'GenerationOptions.' in (p.parent/'mobile-agents.js').read_text()
 # Follow-up integration: correct message lookup if a lore/image entry follows the scene.
 s=p.read_text()
 replace('lastIndex = (targetMessageIndex !== null) ? targetMessageIndex : (state.chat_history.length - 1);','lastIndex = (targetMessageIndex !== null) ? targetMessageIndex : state.chat_history.findLastIndex(m=>m?.type===\'chat\'&&m.character_id===char.id&&!m.isHidden);',1)
