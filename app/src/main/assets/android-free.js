@@ -74,7 +74,14 @@
         const url=new URL(typeof input==='string'||input instanceof URL?String(input):input.url,window.location.href);
         const method=(init.method||(input instanceof Request?input.method:'GET')).toUpperCase();
         if(url.protocol==='http:' && ['localhost','127.0.0.1'].includes(url.hostname) && url.port==='5001'){
-            if(!['/v1/models','/api/v1/model','/v1/chat/completions','/api/extra/abort'].includes(url.pathname)||url.search)
+            // These read-only metadata endpoints are intentionally separate
+            // from native inference. Use WebView loopback only; old native
+            // APKs do not allow them. CORS/mixed-content failures fall back
+            // to a conservative explicit unverified context.
+            if(method==='GET'&&!url.search&&['/api/extra/true_max_context_length','/api/v1/config/max_context_length'].includes(url.pathname)){
+                return originalFetch(url.href,{method:'GET',signal:init.signal,credentials:'omit',redirect:'error',cache:'no-store'});
+            }
+            if(!['/v1/models','/api/v1/model','/v1/chat/completions','/api/extra/abort','/api/extra/tokencount'].includes(url.pathname)||url.search)
                 throw new Error('Only local KoboldCPP text inference is available.');
             return localFetch(url,method,init.body,init.signal);
         }
