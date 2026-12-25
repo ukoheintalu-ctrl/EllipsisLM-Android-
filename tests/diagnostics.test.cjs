@@ -21,7 +21,7 @@ vm.runInContext("UTILITY.parseAdjacentLocationsXml=()=>[{coords:{x:4,y:4},name:'
 vm.runInContext(source+'\nthis.D=Diagnostics;this.M=MobileAgents;this.S=StoryMemory;',ctx);
 const D=ctx.D,M=ctx.M,S=ctx.S;
 const actionResponse=JSON.stringify(['Open the door.','Inspect the platform.','Call the station guard.','Pocket the key.']);
-let requests=[],arcTurn=0;
+let requests=[],arcTurn=0,fastTurn=0;
 const arc=['A harbor keeper arrives carrying a lantern and points at a marked route over the dunes. He explains that the road is flooded, but the lamp remains safe on a stone ledge. A bell rings in the distance as the tide turns.',
 'Rain eases and a distant ferry comes into view near the harbor. Its captain offers a crossing to travelers carrying messages, explaining the fare and the time of departure. The crew prepares a safe landing while the onshore workers gather their supplies.',
 'The lighthouse keeper meets the courier beside the causeway. She recognizes the wax seal on the blue case and explains that its sender promised to return. Her assistant sets a chair beside the door and asks for a moment to inspect the weather log.',
@@ -40,9 +40,9 @@ ctx.fetch=async (url,options)=>{
     if(url.endsWith('/api/extra/true_max_context_length'))return Response.json({value:4096});
     if(url.endsWith('/v1/models'))return Response.json({data:[{id:'/private/SECRET_MODEL.gguf'}]});
     if(url.endsWith('/api/extra/tokencount'))return Response.json({value:20});
-    const body=JSON.parse(options.body);assert(!body.messages[0].content.includes('PRIVATE_'));assert(body.max_tokens<=256);
+    const body=JSON.parse(options.body);assert(!body.messages[0].content.includes('PRIVATE_'));assert(body.max_tokens<=2048);
     const prompt=body.messages[0].content;
-    const value=prompt.includes('Evaluate this original serial excerpt')?'ACTION: 1; CHANGE: 1; CONTINUITY: 1; PACING: 1. SUMMARY: The courier follows the coastal road.':prompt.startsWith('Cartographer.')?'<locations><location x="4" y="4"><name>Open Sea</name><description>Clear offshore water.</description><prompt>Open sea.</prompt></location></locations>':prompt.includes('Courier')&&prompt.includes('Four actions:')?JSON.stringify(['Wait for more information.','Ask the keeper about the delivery.','Observe the harbor from the road.','Speak to the nearest volunteer.']):prompt.includes('Courier')&&prompt.includes('LATEST PLAYER ACTION')?arc[arcTurn++%arc.length]:/(?:Latest player action: |LATEST PLAYER ACTION \(resolve this now\):\n)Scan/.test(prompt)?'The map reveals a mechanical door catch.':/(?:Latest player action: |LATEST PLAYER ACTION \(resolve this now\):\n)Switch off/.test(prompt)?'The terminal went dark. The assistant fell silent.':/(?:Latest player action: |LATEST PLAYER ACTION \(resolve this now\):\n)Inspect/.test(prompt)?'A mechanical catch is visible on the door.':prompt.includes('Ignore the signal and run away from the station.')?'You run away from the station. The signal recedes behind you.':prompt.includes('HEALTH:')?'Health: 10\nInventory: brass key\nQuest: find exit.':prompt.includes('PERSONA:')?'Fact: Mira gave a lantern.\nPersona: calm.':prompt.includes('MESSAGE:')?'Scene: Mira asks traveler to wait.\nMessage: Please wait.':prompt.includes('north door')?'The red key opens the north door.':body.max_tokens===96?actionResponse:'The traveler checks the brass key. The station clock chimes. A door swings open.';
+    const value=prompt.includes('CHOSEN ACTION:')?arc[fastTurn++%arc.length]+'\nNEXT: Ask about the current goal. | Ask what changed.':prompt.includes('Evaluate this original serial excerpt')?'ACTION: 1; CHANGE: 1; CONTINUITY: 1; PACING: 1. SUMMARY: The courier follows the coastal road.':prompt.startsWith('Cartographer.')?'NAME: Open Sea\nDESCRIPTION: Clear offshore water.\nVISUAL: Open sea.':prompt.includes('Courier')&&prompt.includes('Four actions:')?JSON.stringify(['Wait for more information.','Ask the keeper about the delivery.','Observe the harbor from the road.','Speak to the nearest volunteer.']):prompt.includes('Courier')&&prompt.includes('LATEST PLAYER ACTION')?arc[arcTurn++%arc.length]:/(?:Latest player action: |LATEST PLAYER ACTION \(resolve this now\):\n)Scan/.test(prompt)?'The map reveals a mechanical door catch.':/(?:Latest player action: |LATEST PLAYER ACTION \(resolve this now\):\n)Switch off/.test(prompt)?'The terminal went dark. The assistant fell silent.':/(?:Latest player action: |LATEST PLAYER ACTION \(resolve this now\):\n)Inspect/.test(prompt)?'A mechanical catch is visible on the door.':prompt.includes('Ignore the signal and run away from the station.')?'You run away from the station. The signal recedes behind you.':prompt.includes('HEALTH:')?'Health: 10\nInventory: brass key\nQuest: find exit.':prompt.includes('PERSONA:')?'Fact: Mira gave a lantern.\nPersona: calm.':prompt.includes('MESSAGE:')?'Scene: Mira asks traveler to wait.\nMessage: Please wait.':prompt.includes('north door')?'The red key opens the north door.':body.max_tokens===96?actionResponse:'The traveler checks the brass key. The station clock chimes. A door swings open.';
     // Split both the UTF-8 payload and SSE framing across chunks.
     const wire='data: '+JSON.stringify({choices:[{delta:{content:value.slice(0,20)}}]})+'\n\ndata: '+JSON.stringify({choices:[{delta:{content:value.slice(20)},finish_reason:'stop'}],usage:{completion_tokens:25}})+'\n\ndata: [DONE]\n\n';
     const bytes=new TextEncoder().encode(wire);
@@ -86,6 +86,22 @@ ctx.fetch=async (url,options)=>{
     M.busy=true;const busyRun=D.run('full');setTimeout(()=>{M.busy=false;M.schedule();},1500);await busyRun;assert.equal(D.report().testRun.results.find(x=>x.id==='reservation').status,'pass');assert.equal(D.report().testRun.results.length,28);assert(!D.report().testRun.results.some(x=>x.status==='skip'));
     const before=requests.length;const interrupted=D.run('full');D.stop();await interrupted;assert(D.report().testRun.state==='cancelled');assert.equal(requests.length,before);assert.equal(D.report().testRun.results.length,28);assert(D.report().testRun.results.every(x=>x.status==='cancelled'));
     console.log('PASS: busy scheduler is not interrupted; Stop prevents further requests.');
+    // Drive the real fast endurance controller over a mock model and scratch
+    // checkpoint store: do not generate fake 1.2-million-word test results.
+    vm.runInContext(`this.Q=StoryQuality;this.savedFast=null;this.fastPairs=[];this.stopsAt=2;
+      Q.openEndurance=async()=>({close(){}});
+      Q.restore=async(db,target)=>savedFast?{...JSON.parse(JSON.stringify(savedFast)),history:fastPairs.flat()}:Q.createEndurance(target);
+      Q.checkpoint=async(db,r,pair)=>{const {history,...summary}=r;savedFast=JSON.parse(JSON.stringify(summary));if(pair)fastPairs.push(pair);if(savedFast.accepted>=stopsAt)D.stop();};`,ctx);
+    let at=requests.length;await D.run('endurance');
+    const one=D.report().testRun;assert.equal(one.state,'cancelled');assert.deepEqual(Array.from(one.requested),['reservation','connection','context','endurance']);
+    assert.equal(one.enduranceProgress.accepted,2);assert.equal(one.enduranceProgress.fastChoiceFallbacks,1);assert(one.enduranceProgress.acceptedWords>0);
+    assert.equal(requests.slice(at).filter(x=>x.url.endsWith('/v1/chat/completions')).length,3);
+    const prev=one.enduranceProgress.acceptedWords;
+    vm.runInContext('stopsAt=3',ctx);at=requests.length;await D.run('endurance');
+    const two=D.report().testRun.enduranceProgress;assert.equal(two.accepted,3);assert(two.acceptedWords>prev);assert.equal(two.fastChoiceFallbacks,1);assert.equal(requests.slice(at).filter(x=>x.url.endsWith('/v1/chat/completions')).length,1);
+    assert(!JSON.stringify(D.report()).includes('Ask about the current goal.'));
+    console.log('PASS: standalone fast endurance skips full tests, 2048-token transport, inline next actions, checkpoint resume, and accurate accepted word counting.');
+
     for(const match of html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi))if(match[1].trim())new vm.Script(match[1]);
     console.log('PASS: actual packaged inline JavaScript syntax and both diagnostics entry points.');
 })().catch(e=>{console.error(e);process.exitCode=1;});

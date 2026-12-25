@@ -1,10 +1,10 @@
-/* EllipsisLM 2.8: opt-in, local, non-destructive Android diagnostics.
+/* EllipsisLM 2.9: opt-in, local, non-destructive Android diagnostics.
  * No stories, prompts, response text, API keys, URLs, filenames, stack traces
  * or identifiers are collected. Synthetic prompts only go to 127.0.0.1:5001.
  */
 const Diagnostics = (() => {
     'use strict';
-    const VERSION='2.8-android', BASE='http://127.0.0.1:5001', KEY='ellipsislm-diagnostics-last-v1';
+    const VERSION='2.9-android', BASE='http://127.0.0.1:5001', KEY='ellipsislm-diagnostics-last-v1';
     const scriptNames=['index.html','android-free.js','mobile-edition.js','world-discovery.js','reader-flow.js','mobile-agents.js','generation-options.js','story-memory.js','reader-desk.js','diagnostics.js','pollinations-free.js','reading-screen.js','story-quality.js'];
     const agentNames=['turnAnalysis','stats','journal','knowledge','persona','choices','text','director','event','eventManual','visual','visualManual','casting','map','mapNpc','mapDetail'];
     const lengths=['normal','short','medium','long','novel'],styles=['normal','prose','roleplay'];
@@ -387,16 +387,16 @@ const Diagnostics = (() => {
         serverContext=probe.value;serverContextSource=probe.source;
         return {model:model.id,result:status('pass','KoboldCPP returned a model on this phone.',{latencyMs:ms(now()-start),models:models.length,serverContextTokens:serverContext})};
     }
-    async function generate(model,prompt,max,signal,fetcher=fetch){
+    async function generate(model,prompt,max,signal,fetcher=fetch,onProgress=null){
         const start=now();
-        return timed(signal,100000,async sg=>{
+        return timed(signal,Math.max(100000,Math.min(300000,max*125)),async sg=>{
             const res=await fetcher(BASE+'/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model,messages:[{role:'user',content:prompt}],temperature:.15,max_tokens:max,max_completion_tokens:max,stream:true}),signal:sg});
             if(!res.ok)throw Object.assign(new Error(),{httpStatus:res.status});
-            let text='',first=null,finish='unknown',usage=null,ended=false,stream=false,reasoningChars=0;
+            let text='',first=null,finish='unknown',usage=null,ended=false,stream=false,reasoningChars=0,lastProgress=0;
             const consume=packet=>{
                 const choice=packet?.choices?.[0]||{},delta=choice.delta||choice.message||{};
                 const chunk=typeof delta.content==='string'?delta.content:'',reasoning=typeof delta.reasoning_content==='string'?delta.reasoning_content:'';
-                if(chunk||reasoning){if(first===null)first=now();text+=chunk;reasoningChars+=reasoning.length;}
+                if(chunk||reasoning){if(first===null)first=now();text+=chunk;reasoningChars+=reasoning.length;if(onProgress&&now()-lastProgress>=1000){lastProgress=now();onProgress(text.length,ms(lastProgress-start));}}
                 if(choice.finish_reason)finish=safeEnum(choice.finish_reason,['stop','length','content_filter','tool_calls','eos_token','cancelled']);
                 if(finite(packet?.usage?.completion_tokens)!=null)usage=packet.usage.completion_tokens;
                 if(text.length+reasoningChars>100000)fail('live-stream');
@@ -426,7 +426,7 @@ const Diagnostics = (() => {
         }catch(e){checkAbort(signal);}
     }
     const names={promptAudit:'All editable prompt template contracts',mapGrounding:'Map context and coordinate validation',liveMap:'Live map consistency',storyArc:'Live original story arc sample',endurance:'100-hour original serial endurance',ui:'Interface controls',layout:'Story layout & scrolling',composer:'Composer input & send',choiceInteraction:'Choice and custom action',savedStory:'Saved story reload',rotation:'Viewport rotation & reflow',fullscreen:'Native fullscreen and system insets',imagePipeline:'Image decode & request monitor',offline:'Local assets / offline readiness',storage:'Local storage',agents:'Agent and generation rules',scheduler:'Interactive queue priorities',context:'Context configuration',text:'Sentence completion & encoding',choices:'CYOA cleanup',progression:'Story progression',memory:'Story memory',connection:'KoboldCPP connection',reservation:'Model queue reservation',benchmark:'Live AI speed & response',liveChoices:'Live AI choice generation',liveProgression:'Live multi-turn progression',liveAgents:'Live agent output contract',longContext:'Live longer-context performance'};
-    const plan=mode=>['ui','layout','composer','choiceInteraction','savedStory','rotation','fullscreen','imagePipeline','offline','storage','agents','scheduler','text','choices','progression','memory','promptAudit','mapGrounding',...(mode!=='quick'?['reservation']:[]),'connection','context',...(mode!=='quick'?['benchmark','liveChoices','liveProgression','liveAgents','longContext','liveMap','storyArc']:[]),...(mode==='endurance'?['endurance']:[])];
+    const plan=mode=>mode==='endurance'?['reservation','connection','context','endurance']:['ui','layout','composer','choiceInteraction','savedStory','rotation','fullscreen','imagePipeline','offline','storage','agents','scheduler','text','choices','progression','memory','promptAudit','mapGrounding',...(mode!=='quick'?['reservation']:[]),'connection','context',...(mode!=='quick'?['benchmark','liveChoices','liveProgression','liveAgents','longContext','liveMap','storyArc']:[])];
     async function liveProgression(model,signal){
         const m=isolatedMemory(),player={id:'diag-player',name:'Traveler',is_user:true},narrator={id:'diag-narrator',name:'Narrator',is_narrator:true};
         const actions=['Scan the map, quickly.','Switch off the terminal and assistant.','Inspect the door manually.','Ignore the signal and run away from the station.'];
@@ -492,10 +492,120 @@ const Diagnostics = (() => {
     }
     async function liveMap(model,signal){
         const coords={x:4,y:4},fixture={name:'Coastal courier',characters:[{name:'Courier',is_user:true,description:'On a small ship at sea'}],static_entries:[{title:'Premise',content:'Only coastal seawater surrounds the vessel; no land or city nearby.'}],chat_history:[msg('start','The vessel is on open water.')],worldMap:{currentLocation:coords,grid:[]}};
-        const out=await generate(model,StoryQuality.mapPrompt(fixture,[coords]),256,signal);
-        const parsed=StoryQuality.mapTiles(UTILITY.parseAdjacentLocationsXml(out.text),[coords]);
-        const sea=parsed.length===1&&/sea|water|ocean|maritime|coast|channel|bay|offshore|strait/i.test(parsed[0].name+' '+parsed[0].description)&&!/forest|city|castle|barracks|district|mountain/i.test(parsed[0].name);
-        return status(sea&&out.metrics.streamFinished?'pass':'fail','Live map follows a synthetic maritime premise; generic template labels, wrong coordinates and incompatible terrain rejected.',{tiles:parsed.length,terrainConsistent:sea,totalMs:out.metrics.totalMs});
+        const input=StoryQuality.mapPrompt(fixture,[coords]),attempts=[];
+        let parsed=[],sea=false,totalMs=0;
+        for(let attempt=0;attempt<2&&!sea;attempt++){
+            const out=await generate(model,input+(attempt?'\nUse exactly NAME: a real descriptive name, DESCRIPTION: a factual sentence, VISUAL: a short depiction. Only water matching the premise. No XML.':''),128,signal);
+            parsed=StoryQuality.parseMapResponse(out.text,[coords],[],x=>UTILITY.parseAdjacentLocationsXml(x));
+            sea=parsed.length===1&&/sea|water|ocean|maritime|coast|channel|bay|offshore|strait/i.test(parsed[0].name+' '+parsed[0].description)&&!/forest|city|castle|barracks|district|mountain/i.test(parsed[0].name)&&out.metrics.streamFinished;
+            totalMs+=out.metrics.totalMs;attempts.push({tiles:parsed.length,terrainConsistent:sea,finishReason:out.metrics.finishReason,totalMs:out.metrics.totalMs});
+        }
+        return status(sea?'pass':'fail','Live map follows a synthetic maritime premise; generic template labels, wrong coordinates and incompatible terrain rejected.',{tiles:parsed.length,terrainConsistent:sea,totalMs,attempts});
+    }
+    async function judgeArc(model,signal,r,opening,history,player){
+        // Keep a compact excerpt; check one unambiguous bit for each criterion.
+        // A missing or malformed response is separately reported, never passed.
+        const sample=history.slice(-4).map(x=>x.character_id===player.id?'ACTION: '+StoryQuality.clip(x.content,160):'RESULT: '+StoryQuality.clip(x.content,330)+(x.content.length>500?' … '+x.content.slice(-200):'')).join('\n');
+        const input='Evaluate this original serial excerpt. Mark 1 if demonstrated, 0 otherwise. A=chosen action has an observable outcome; B=situation actually changes; C=consistent with facts; D=no redundant recap. Return four short labeled bits A: 0 or 1, B: 0 or 1, C: 0 or 1, D: 0 or 1, then SUMMARY: confirmed current facts and goal, 40 words maximum.\nPremise: '+opening.content+'\nPrior facts: '+StoryQuality.clip(r.summary,250)+'\n'+sample;
+        let result=null,summary='';
+        for(let i=0;i<2;i++){
+            try{
+                const judge=await generate(model,input+(i?'\nOnly A:, B:, C:, D: and SUMMARY: lines. No commentary.':''),128,signal);
+                result=StoryQuality.rubric(judge.text);
+                if(!judge.metrics.streamFinished)result={valid:false,passed:false,results:{}};
+                summary=judge.text.match(/SUMMARY:\s*([\s\S]+)/i)?.[1]||'';
+                if(result.valid)break; // retry formatting only, never a genuine quality failure
+            }catch(e){checkAbort(signal);result=null;}
+        }
+        r.qualitySamples++;
+        if(result?.valid){
+            if(result.passed)r.qualityPassed++;else r.qualityFailed++;
+            r.rubricFailures=r.rubricFailures||{};
+            for(const [k,v] of Object.entries(result.results))if(v===0)r.rubricFailures[k]=(r.rubricFailures[k]||0)+1;
+            if(summary)r.summary=StoryQuality.clip(summary,420);
+        }else r.qualityUnscored=(r.qualityUnscored||0)+1;
+    }
+    async function fastEndurance(model,signal,options={}){
+        // Original 2.8 checkpoints remain compatible. Fast runs do not repeat
+        // the general diagnostics, and only accepted narrative words count.
+        const target=options.target||StoryQuality.targetWords(),db=options.db||await StoryQuality.openEndurance();
+        let r=await StoryQuality.restore(db,target);
+        const player={id:'diag-player',name:'Courier',is_user:true,description:'A courier with a sealed blue case; no supernatural powers.'},narrator={id:'diag-narrator',name:'Narrator',is_narrator:true};
+        const opening=msg('opening','At dawn, a courier reaches a marked coastal road with a sealed blue case promised to the lighthouse keeper. The tide is rising.');
+        const m=isolatedMemory(),ctx=settings().effectiveStoryContext||4096,limit=StoryQuality.fastBudget(ctx);
+        const s={id:'arc-diagnostic',narrativeId:'isolated',apiProvider:'koboldcpp',koboldcpp_context_size:ctx,responseLength:'novel',responseStyle:'normal',characters:[player,narrator],static_entries:[{title:'Established premise',content:opening.content}]};
+        const start=now(),beforeMs=r.elapsedMs,fastBefore=r.fastElapsedMs||0,initial=r.turns;
+        r.fastArcStageCounts=r.fastArcStageCounts||Array(8).fill(0);
+        // Keep a bounded validation/prompt window; complete transcript remains
+        // checkpointed on disk and the prior continuity summary is preserved.
+        let history=[opening,...r.history.slice(-16)],consecutive=0;
+        delete r.history; // checkpoints store the transcript pairs independently
+        const update=()=>{r.elapsedMs=beforeMs+ms(now()-start);r.fastElapsedMs=fastBefore+ms(now()-start);};
+        const save=async pair=>{update();r.checkpointSaved=true;await StoryQuality.checkpoint(db,r,pair);last.enduranceProgress=StoryQuality.metrics(r);persist();};
+        try{
+            if(r.qualityPending){await judgeArc(model,signal,r,opening,history,player);r.qualityPending=false;await save(null);}
+            while(r.words<target&&r.turns-initial<(options.maxTurns||20000)&&consecutive<3){
+                checkAbort(signal);
+                const i=r.turns+1,stage=StoryQuality.stage(r),arcStage=StoryQuality.fastStage(r),prior=history.at(-1),summary=StoryQuality.metrics(r);
+                const prefix='Fast serial · '+r.words.toLocaleString()+'/'+target.toLocaleString()+' accepted words · '+(summary.fastWordsPerSecond??0)+' words/s · '+(summary.estimatedRemainingHours===null?'':summary.estimatedRemainingHours+' h estimated remaining · ');
+                setStatus(prefix+'chapter phase '+(arcStage+1)+'/8');
+                let action='';
+                const proposed=Array.isArray(r.nextActions)?r.nextActions:[];
+                if(proposed.length)action=String(proposed[(i-1)%proposed.length]);
+                else{
+                    // One separate choice request only when inline options
+                    // were missing/truncated, rather than one every turn.
+                    r.fastChoiceFallbacks=(r.fastChoiceFallbacks||0)+1;
+                    try{
+                        const prompt='Give two feasible next actions, JSON array of two short strings. No prose. Current scene: '+String(prior.content||'').slice(-650);
+                        r.fastRequests=(r.fastRequests||0)+1;r.fastPromptCharacters=(r.fastPromptCharacters||0)+prompt.length;
+                        const out=await generate(model,prompt,72,signal);
+                        const choices=ReaderFlow.parseChoices(out.text,out.metrics.finishReason==='length');const selected=choices[(i-1)%choices.length];action=String(selected?.prompt||selected||'').trim();
+                    }catch(e){checkAbort(signal);}
+                }
+                if(!action)action='Pause and ask what has changed and what immediate options are available.';
+                const a=msg('a'+i,action,{character_id:player.id});
+                const window=[...history,a];s.chat_history=window;s.reader_pins=StoryQuality.clip(r.summary,420);
+                const meta=m.meta({charToAct:narrator,system_prompt:StoryQuality.defaultSystem},s,window);
+                let accepted='',newOptions=[],issue='';
+                for(let attempt=0;attempt<2&&!accepted;attempt++){
+                    checkAbort(signal);r.attempts++;if(attempt)r.retries++;
+                    const budget=attempt?Math.min(limit,512):limit;
+                    // Retain the production-focused departure rules in the
+                    // fast prompt, with no automatic synthetic story text.
+                    const directive=m.actionDirective(action),input=StoryQuality.fastPrompt(r,action,prior.content,budget,!!attempt)+(directive?'\n'+directive:'');
+                    r.fastRequests=(r.fastRequests||0)+1;r.fastPromptCharacters=(r.fastPromptCharacters||0)+input.length;
+                    try{
+                        const out=await generate(model,input,budget,signal,fetch,(chars,elapsed)=>setStatus(prefix+'receiving '+chars.toLocaleString()+' characters · '+(elapsed/1000).toFixed(0)+' s (not yet accepted)'));
+                        r.fastGenerationMs=(r.fastGenerationMs||0)+out.metrics.totalMs;
+                        const split=StoryQuality.fastReply(out.text);
+                        let prose=ReaderFlow.complete(split.prose)?split.prose:ReaderFlow.completePrefix(split.prose);
+                        issue=m.invalidTurn(prose,meta)||'';
+                        if(out.metrics.streamFinished&&!issue&&StoryQuality.words(prose)>=12){accepted=prose;newOptions=split.next;}
+                        else if(!issue&&StoryQuality.words(prose)<12)r.short++;
+                        if(issue==='repeated the opening or earlier narration')r.repeat++;
+                    }catch(e){checkAbort(signal);issue=reason(e);}
+                }
+                r.turns++;
+                let pair=null;
+                if(accepted){
+                    const b=msg('b'+i,accepted),words=StoryQuality.words(accepted);
+                    pair=[a,b];history=[opening,...[...history.slice(1),a,b].slice(-16)];
+                    r.accepted++;r.words+=words;r.fastAcceptedWords=(r.fastAcceptedWords||0)+words;r.stageCounts[stage]++;r.fastArcStageCounts[arcStage]++;r.nextActions=newOptions;consecutive=0;
+                }else{r.rejected++;r.nextActions=[];consecutive++;}
+                // Commit the accepted text before a possibly slow review so
+                // stopping during review does not discard a large block.
+                r.qualityPending=!!(accepted&&(r.accepted%4===0||r.words>=target));
+                await save(pair);
+                if(r.qualityPending){
+                    await judgeArc(model,signal,r,opening,history,player);r.qualityPending=false;
+                    await save(null);
+                }
+                await wait();
+            }
+            const metrics=StoryQuality.metrics(r),reached=r.words>=target,ok=reached&&r.rejected===0&&r.qualitySamples>0&&r.qualityFailed===0&&!r.qualityUnscored;
+            return status(ok?'pass':'fail',reached?(ok?'Reading target reached; sampled action, continuity, change and pacing checks passed.':'Reading target reached, but one or more quality checks failed or could not be scored.'):'Reading target not reached; resume the saved checkpoint to continue.',metrics);
+        }finally{if(!options.db)db.close();}
     }
     async function liveArc(model,signal,extended=false){
         const target=extended?StoryQuality.targetWords():400;
@@ -545,15 +655,7 @@ const Diagnostics = (() => {
                 }else{history.pop();r.rejected++;consecutive++;}
                 // Every eight accepted scenes use a distinct evaluator request.
                 // This is a model-based diagnostic rubric, not a literary award or objective quality score.
-                if(accepted&&(r.accepted%8===0||r.words>=target)){
-                    const sample=history.slice(-8).map(x=>x.character_id===player.id?'ACTION: '+x.content:'RESULT: '+StoryQuality.clip(x.content,400)).join('\n');
-                    try{
-                        const judge=await generate(model,'Evaluate this original serial excerpt. Mark each criterion 1 only if clearly demonstrated, else 0: ACTION (player action matters), CHANGE (concrete new state), CONTINUITY (no contradiction with premise/previous beats), PACING (not redundant). Return exactly ACTION: 0 or 1; CHANGE: 0 or 1; CONTINUITY: 0 or 1; PACING: 0 or 1. Then SUMMARY: concise confirmed facts and unresolved goals, no inventions.\nPremise: '+opening.content+'\nEarlier confirmed facts: '+StoryQuality.clip(r.summary,400)+'\n'+sample,192,signal);
-                        const scores=['ACTION','CHANGE','CONTINUITY','PACING'].map(k=>judge.text.match(new RegExp(k+'\\s*:\\s*([01])','i'))?.[1]);
-                        r.qualitySamples++;if(judge.metrics.streamFinished&&scores.every(x=>x==='1'))r.qualityPassed++;else r.qualityFailed++;
-                        const sum=judge.text.match(/SUMMARY:\s*([\s\S]+)/i)?.[1];if(sum&&judge.metrics.streamFinished)r.summary=StoryQuality.clip(sum,560);
-                    }catch(e){checkAbort(signal);r.qualitySamples++;r.qualityFailed++;}
-                }
+                if(accepted&&(r.accepted%8===0||r.words>=target))await judgeArc(model,signal,r,opening,history,player);
                 r.elapsedMs=beforeMs+ms(now()-start);
                 if(db){r.checkpointSaved=true;await StoryQuality.checkpoint(db,r,pair);}
                 // A compact progress result is exported even if the device later
@@ -561,8 +663,8 @@ const Diagnostics = (() => {
                 if(extended){last.enduranceProgress=StoryQuality.metrics(r);persist();}
                 await wait();
             }
-            const metrics=StoryQuality.metrics(r),ok=r.words>=target&&r.rejected===0&&r.qualitySamples>0&&r.qualityFailed===0;
-            return status(ok?'pass':'fail',r.words>=target?'Reading target reached. Continuity, action compliance and independent rubric samples recorded.':'Reading target not reached; the run failed or stopped at its bounded attempt limit. Continue the endurance test to resume from its checkpoint.',metrics);
+            const metrics=StoryQuality.metrics(r),ok=r.words>=target&&r.rejected===0&&r.qualitySamples>0&&r.qualityFailed===0&&!r.qualityUnscored;
+            return status(ok?'pass':'fail',r.words>=target?(ok?'Reading target reached; sampled quality checks passed.':'Reading target reached, but quality checks failed or could not be scored.'):'Reading target not reached; the run failed or stopped at its bounded attempt limit. Continue the endurance test to resume from its checkpoint.',metrics);
         }finally{if(db)db.close();}
     }
     async function row(id,fn,signal){
@@ -585,11 +687,13 @@ const Diagnostics = (() => {
         persist();render();let release,model;
         const blocked=()=>status('fail','Cannot run live request: local connection or queue reservation failed.');
         try{
-            for(const [id,fn] of Object.entries({ui:checkUi,layout:checkLayout,composer:checkComposer,choiceInteraction:checkChoiceInteraction,savedStory:()=>checkSavedStory(signal),rotation:()=>checkRotation(signal),fullscreen:()=>checkFullscreen(signal),imagePipeline:()=>checkImagePipeline(signal),offline:()=>checkOffline(signal),storage:()=>checkStorage(signal),agents:checkAgents,scheduler:()=>checkScheduler(signal),text:checkText,choices:checkChoices,progression:checkProgression,memory:()=>checkMemory(mode!=='quick',signal,setStatus),promptAudit:checkPromptAudit,mapGrounding:checkMapGrounding}))await row(id,fn,signal);
+            if(mode!=='endurance')for(const [id,fn] of Object.entries({ui:checkUi,layout:checkLayout,composer:checkComposer,choiceInteraction:checkChoiceInteraction,savedStory:()=>checkSavedStory(signal),rotation:()=>checkRotation(signal),fullscreen:()=>checkFullscreen(signal),imagePipeline:()=>checkImagePipeline(signal),offline:()=>checkOffline(signal),storage:()=>checkStorage(signal),agents:checkAgents,scheduler:()=>checkScheduler(signal),text:checkText,choices:checkChoices,progression:checkProgression,memory:()=>checkMemory(mode!=='quick',signal,setStatus),promptAudit:checkPromptAudit,mapGrounding:checkMapGrounding}))await row(id,fn,signal);
             if(mode!=='quick')await row('reservation',async()=>{release=await MobileAgents.reserveDiagnostics(signal,t=>setStatus('Waiting for current story/model work ('+t+' s). Optional agents are paused…'));return status('pass','Model queue reserved; existing story work completed, optional agents deferred.',MobileAgents.snapshot());},signal);
             await row('connection',async()=>{if(mode!=='quick'&&!release)return blocked();const r=await connect(signal);model=r.model;return r.result;},signal);
             last.settings=settings();await row('context',checkContext,signal);
-            if(mode!=='quick'){
+            if(mode==='endurance'){
+                await row('endurance',()=>release&&model?fastEndurance(model,signal):blocked(),signal);
+            }else if(mode!=='quick'){
                 await row('benchmark',async()=>{if(!release||!model)return blocked();const o=await generate(model,'Write an original short scene in 3 short complete sentences. A traveler finds a brass key in an empty train station. Continue the scene, without lists or commentary.',128,signal);await countTokens(o,signal);const complete=ReaderFlow.complete(o.text);return status(complete&&o.metrics.streamFinished?'pass':'fail','Local response checked for stream completion and complete ending.',{...o.metrics,completeEnding:complete});},signal);
                 await row('liveChoices',async()=>{if(!release||!model)return blocked();const o=await generate(model,'A traveler finds a brass key in an empty station. Give exactly four different short actions the traveler can choose next. Return a JSON array of 4 strings. Each must be an action only, without explanation.',96,signal);const choices=ReaderFlow.parseChoices(o.text,o.metrics.finishReason==='length');return status(choices.length===4?'pass':'fail','Model supplied '+choices.length+' usable actions out of four.',{validChoices:choices.length,totalMs:o.metrics.totalMs,finishReason:o.metrics.finishReason,streamFinished:o.metrics.streamFinished});},signal);
                 await row('liveProgression',()=>release&&model?liveProgression(model,signal):blocked(),signal);
@@ -597,7 +701,7 @@ const Diagnostics = (() => {
                 await row('longContext',async()=>{if(!release||!model)return blocked();const filler=Array.from({length:36},(_,i)=>'Station record '+i+': the corridor is empty. The windows are closed and the lights are stable.').join('\n');const o=await generate(model,filler+'\nThe red key opens the north door. What opens the north door? Reply in one complete sentence.',64,signal);await countTokens(o,signal);const ok=/red key/i.test(o.text)&&o.metrics.streamFinished;return status(ok?'pass':'fail','Longer synthetic context retrieval and speed measured.',{...o.metrics,promptCharacters:filler.length});},signal);
                 await row('liveMap',()=>release&&model?liveMap(model,signal):blocked(),signal);
                 await row('storyArc',()=>release&&model?liveArc(model,signal):blocked(),signal);
-                if(mode==='endurance')await row('endurance',()=>release&&model?liveArc(model,signal,true):blocked(),signal);
+
             }
             last.state='completed';
         }catch(e){last.state=signal.aborted?'cancelled':'interrupted';}
@@ -647,7 +751,7 @@ const Diagnostics = (() => {
     function open(){
         if(modal?.open){render();return;}
         const d=document.createElement('dialog');d.id='ell-diagnostics';d.setAttribute('aria-labelledby','ed-title');
-        d.innerHTML='<div class="ed-shell"><header class="ed-header"><div><h2 id="ed-title">Diagnostics &amp; Testing</h2><p>EllipsisLM 2.8 · on-device checks</p></div><button type="button" id="ed-close">Close</button></header><div class="ed-body"><p class="ed-muted">Test the Android app without changing your stories or settings. Only synthetic prompts go to local KoboldCPP. No cloud requests or automatic uploads.</p><div class="ed-controls"><button type="button" id="ed-quick" class="ed-primary">Quick tests</button><button type="button" id="ed-full">Run all tests</button><button type="button" id="ed-endurance" class="ed-full">Run all + 100-hour story (resume)</button><button type="button" id="ed-stop" class="ed-full" disabled>Stop tests</button></div><p class="ed-muted">Run all tests automatically checks the interface, storage, story engine, queue, million-word memory and live local AI. It waits for active story work and pauses optional agents. Keep Termux running. A full test includes an original live story arc and may take several minutes. The 100-hour option generates 1.2 million accepted words at 200 words/min; it may require many actual hours, saves isolated checkpoints, and can be stopped and resumed. Keep the device powered and Termux running; background Android suspension may interrupt it. It is not a guarantee of literary quality.</p><progress id="ed-progress" class="ed-progress" value="0" max="9"></progress><p id="ed-status" role="status" aria-live="polite">Ready to test.</p><section><h3 id="ed-summary">No tests run yet.</h3><div id="ed-results"></div></section><section><h3>Session performance monitor</h3><p id="ed-monitor" class="ed-muted"></p><button type="button" id="ed-refresh">Refresh monitor</button></section><p class="ed-muted">Fullscreen uses actual native system bars; other UI checks use WebView fixtures. Native keyboard, physical rotation and airplane mode cannot be triggered here. No manual checklist is required.</p><p class="ed-muted">Report contains test outcomes, model settings, device capability estimates and anonymized error and resource categories. No story text, prompts, credentials, model filename or generated text. The monitor records only queue/execution timing, prompt/output character counts and requested token budgets. Error locations are limited to bundled app script names and line numbers. No Android system logs or thermal readings.</p></div><footer class="ed-footer"><button type="button" id="ed-copy">Copy report</button><button type="button" id="ed-export" class="ed-primary">Export report</button></footer></div>';
+        d.innerHTML='<div class="ed-shell"><header class="ed-header"><div><h2 id="ed-title">Diagnostics &amp; Testing</h2><p>EllipsisLM 2.9 · on-device checks</p></div><button type="button" id="ed-close">Close</button></header><div class="ed-body"><p class="ed-muted">Test the Android app without changing your stories or settings. Only synthetic prompts go to local KoboldCPP. No cloud requests or automatic uploads.</p><div class="ed-controls"><button type="button" id="ed-quick" class="ed-primary">Quick tests</button><button type="button" id="ed-full">Run all tests</button><button type="button" id="ed-endurance" class="ed-full">Fast 100-hour story (resume)</button><button type="button" id="ed-stop" class="ed-full" disabled>Stop tests</button></div><p class="ed-muted">Run all tests automatically checks the interface, storage, story engine, queue, million-word memory and live local AI. It waits for active story work and pauses optional agents. Keep Termux running. A full test includes an original live story arc and may take several minutes. The fast 100-hour option skips the other tests and generates longer blocks with inline next actions and short continuity prompts. It targets 1.2 million accepted narrative words (200 reading words/min), reports words/sec and remaining-time estimate, checks sampled quality and saves isolated checkpoints. Stop and resume anytime. It still requires many actual hours. Keep the device powered and Termux running; background Android suspension may interrupt it. It is not a guarantee of literary quality.</p><progress id="ed-progress" class="ed-progress" value="0" max="9"></progress><p id="ed-status" role="status" aria-live="polite">Ready to test.</p><section><h3 id="ed-summary">No tests run yet.</h3><div id="ed-results"></div></section><section><h3>Session performance monitor</h3><p id="ed-monitor" class="ed-muted"></p><button type="button" id="ed-refresh">Refresh monitor</button></section><p class="ed-muted">Fullscreen uses actual native system bars; other UI checks use WebView fixtures. Native keyboard, physical rotation and airplane mode cannot be triggered here. No manual checklist is required.</p><p class="ed-muted">Report contains test outcomes, model settings, device capability estimates and anonymized error and resource categories. No story text, prompts, credentials, model filename or generated text. The monitor records only queue/execution timing, prompt/output character counts and requested token budgets. Error locations are limited to bundled app script names and line numbers. No Android system logs or thermal readings.</p></div><footer class="ed-footer"><button type="button" id="ed-copy">Copy report</button><button type="button" id="ed-export" class="ed-primary">Export report</button></footer></div>';
         modal=d;document.body.append(d);
         $('close').onclick=close;$('quick').onclick=()=>run('quick');$('full').onclick=()=>run('full');$('endurance').onclick=()=>run('endurance');$('stop').onclick=()=>{controller?.abort();setStatus('Stopping after the current operation…');};
         $('refresh').onclick=render;$('copy').onclick=copyJSON;$('export').onclick=exportJSON;
@@ -655,5 +759,5 @@ const Diagnostics = (() => {
         render();d.showModal();$('close').focus();
     }
     observe();restore();
-    return {open,report,run,checkPromptAudit,checkMapGrounding,recordRequest,recordProgression,recordImage,checkAgents,checkContext,checkText,checkChoices,checkProgression,checkMemory,checkStorage,generate,connect,countTokens,resultSummary,stop:()=>controller?.abort()};
+    return {open,report,run,fastEndurance,checkPromptAudit,checkMapGrounding,recordRequest,recordProgression,recordImage,checkAgents,checkContext,checkText,checkChoices,checkProgression,checkMemory,checkStorage,generate,connect,countTokens,resultSummary,stop:()=>controller?.abort()};
 })();

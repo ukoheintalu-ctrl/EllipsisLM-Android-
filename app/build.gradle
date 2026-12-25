@@ -8,8 +8,8 @@ android {
         applicationId 'org.ellipsislm.mobile'
         minSdk 26
         targetSdk 35
-        versionCode 19
-        versionName '2.8-android'
+        versionCode 20
+        versionName '2.9-android'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17

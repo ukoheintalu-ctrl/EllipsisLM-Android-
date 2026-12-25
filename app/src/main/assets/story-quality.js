@@ -1,10 +1,10 @@
-/* EllipsisLM 2.8: causal story direction, map grounding and isolated novel endurance.
+/* EllipsisLM 2.9: causal story direction, map grounding and isolated novel endurance.
  * No generated test text, private story contents or credentials enter exported metrics. */
 const StoryQuality = {
     defaultSystem:'Resolve the latest player action first. Respect agency, identity, world lore and continuity. Each scene changes something meaningful. Show consequences, relationships and discoveries; do not recap, force a plot or invent player decisions.',
     oldSystem:'You are a master storyteller. Follow instructions precisely.',
     contextValue(value){const raw=String(value??'').trim();if(!/^\d+$/.test(raw)&&!/^\d{1,3}(?:[, ]\d{3})+$/.test(raw))return null;const n=Number(raw.replace(/[, ]/g,''));return Number.isSafeInteger(n)&&n>=1024&&n<=1048576?n:null;},
-    validName(value){const name=String(value||'').trim();return name.length>=2&&name.length<=120&&!/evocative|genre.authentic location name|distinct.*location name|starting hub name|unnamed area|^undefined$|^unknown$|^location name$|^name$|^placeholder|^\[.*\]$|^<.*>$|^x,y$/i.test(name);},
+    validName(value){const name=String(value||'').trim();return name.length>=2&&name.length<=120&&!/evocative|genre.authentic location name|distinct.*location name|starting hub name|unnamed area|^undefined$|^unknown$|^location name$|^place name$|^real descriptive name$|^name$|^placeholder|^\[.*\]$|^<.*>$|^x,y$/i.test(name);},
     clip(t,n){return String(t||'').trim().slice(0,n);},
     visible(h){return (h||[]).filter(m=>m&&m.type==='chat'&&!m.isHidden&&!m.exclusive_to_char_id);},
     mapContext(s){
@@ -17,7 +17,24 @@ const StoryQuality = {
         const targets=coords.map(c=>({x:c.x,y:c.y}));
         const current=s.worldMap?.currentLocation;
         const known=(s.worldMap?.grid||[]).filter(l=>this.validName(l?.name)&&targets.some(c=>Math.abs(c.x-l.coords.x)<=1&&Math.abs(c.y-l.coords.y)<=1)&&this.confirmedLocation(l,s)).slice(0,5).map(l=>l.name+' ('+l.coords.x+','+l.coords.y+')').join('; ');
-        return 'Cartographer. Use only the story setting, time period, current scene and physically plausible adjacent terrain. A ship at sea needs sea routes/sea regions, not invented land districts. Do not mix universes or import unrelated cities/factions. Unconfirmed places are optional proposals, not established history. Starting tile must match the opening scene. If geography is unknown, use a plain plausible descriptive name, not a fictional canon claim. No new NPCs or events.\n'+this.mapContext(s)+'\nCurrent coordinates: '+JSON.stringify(current||null)+'\nConfirmed nearby: '+(known||'none')+'\nRequested tiles: '+JSON.stringify(targets)+'\nReturn only XML: <locations> containing one <location x="number" y="number"> per requested coordinate, with <name>, <description> (one factual sentence), <prompt> (one short visual sentence), and closing tags. Use actual names only; never output example labels. No other coordinates.';
+        const context=this.mapContext(s),knownContext=known||'none';
+        if(targets.length===1)return 'Cartographer. Describe one place matching the actual story geography and time. No unrelated cities, forests or characters. If at sea, use water routes or sea regions. Do not copy field labels.\n'+context+'\nNearby confirmed places: '+knownContext+'\nTarget cell: '+targets[0].x+','+targets[0].y+' (the app assigns coordinates).\nReturn three short lines only, with real descriptive values: NAME: place name\nDESCRIPTION: one factual sentence\nVISUAL: one short visual sentence';
+        return 'Cartographer. Match the actual story geography and era. Only requested coordinates; names must not be template labels. Uncertain places are proposals. No new NPCs or events.\n'+context+'\nNearby confirmed: '+knownContext+'\nRequested tiles: '+JSON.stringify(targets)+'\nReturn JSON array of objects with numeric x, y, name, description, prompt. No other coordinates.';
+    },
+    parseMapResponse(raw,targets,known=[],legacyParser=null){
+        // A single cell is selected by the app, not guessed by a small model.
+        // Explicit model-provided coordinates, when present, are still validated.
+        const text=String(raw||'').trim();
+        if(targets.length===1){
+            const name=text.match(/^\s*(?:[-*]\s*)?\*{0,2}NAME\*{0,2}\s*:\s*\*{0,2}([^\r\n]+?)\*{0,2}\s*$/im)?.[1];
+            const desc=text.match(/^\s*(?:[-*]\s*)?\*{0,2}DESCRIPTION\*{0,2}\s*:\s*\*{0,2}([^\r\n]+?)\*{0,2}\s*$/im)?.[1];
+            const visual=text.match(/^\s*(?:[-*]\s*)?\*{0,2}(?:VISUAL|PROMPT)\*{0,2}\s*:\s*\*{0,2}([^\r\n]+?)\*{0,2}\s*$/im)?.[1];
+            if(name&&desc&&!/\b(?:coordinates?|coords|x|y)\s*[:=]/i.test(text)){
+                return this.mapTiles([{coords:targets[0],name,description:desc,prompt:visual||desc}],targets,known);
+            }
+        }
+        let parsed=[];try{parsed=legacyParser?.(text)||[];}catch{}
+        return this.mapTiles(parsed,targets,known);
     },
     confirmedLocation(loc,s){
         if(!loc||!this.validName(loc.name))return false;
@@ -34,7 +51,7 @@ const StoryQuality = {
         const allowed=new Set(targets.map(c=>c.x+','+c.y)),seen=new Set(),names=new Set(known.filter(l=>this.validName(l?.name)).map(l=>l.name.trim().toLowerCase()));
         return (Array.isArray(tiles)?tiles:[]).filter(l=>{
             const c=l?.coords,k=c?.x+','+c?.y,n=String(l?.name||'').trim().toLowerCase();
-            if(!Number.isInteger(c?.x)||!Number.isInteger(c?.y)||!allowed.has(k)||seen.has(k)||names.has(n)||!this.validName(l?.name)||!String(l.description||'').trim()||/rich 3-4 sentence|worldbuilding and sensory description|detailed 1-2 paragraph/i.test(l.description))return false;
+            if(!Number.isInteger(c?.x)||!Number.isInteger(c?.y)||!allowed.has(k)||seen.has(k)||names.has(n)||!this.validName(l?.name)||!String(l.description||'').trim()||/rich 3-4 sentence|worldbuilding and sensory description|detailed 1-2 paragraph|^one factual sentence[.!]?$|^a factual sentence[.!]?$/i.test(l.description))return false;
             seen.add(k);names.add(n);return true;
         }).map(l=>({...l,description:this.clip(l.description,280),prompt:this.clip(l.prompt||l.description,280),local_static_entries:[],characters:[],imageUrl:''}));
     },
@@ -101,6 +118,29 @@ const StoryQuality = {
         return {version:2,target,words:0,turns:0,accepted:0,rejected:0,attempts:0,retries:0,repeat:0,short:0,stageCounts:Array(8).fill(0),lastAction:'',history:[],summary:'A courier has a sealed blue case and promised to deliver it to a lighthouse keeper. The tide is rising; the lighthouse can be reached by a marked road. No other facts are established.',startedAt:Date.now(),elapsedMs:0,qualitySamples:0,qualityPassed:0,qualityFailed:0};
     },
     stage(run){return Math.min(7,Math.floor(run.words/Math.max(1,run.target)*8));},
+    fastBudget(context){return Math.max(128,Math.min(2048,Math.floor((Number(context)||4096)*.50)));},
+    fastStage(run){return Math.floor(run.words/2500)%this.enduranceStages.length;},
+    fastPrompt(run,action,prior,budget,retry=false){
+        const aim=this.enduranceStages[this.fastStage(run)];
+        const tail=String(prior||'').trim().slice(-700);
+        const summary=this.clip(run.summary,300);
+        return 'Original adventure narrator. Second person. Resolve the chosen action in the first two sentences, then develop consequences, dialogue and a new situation. No recap, padding, taking new major decisions for the player, or repeating a mystery. Preserve identity and facts. '+(retry?'Correct the prior failed action. ':'')+'Aim for about '+Math.max(70,Math.floor(budget*.62))+' words, ending at a meaningful decision. After prose, add two short feasible actions on a final line: NEXT: action one | action two. Do not count the options as prose.\nConfirmed facts: '+summary+'\nPrevious ending: '+tail+'\nPacing aim: '+aim+' (only if consistent with the decision).\nCHOSEN ACTION: '+this.clip(action,200)+'\nNarrative:';
+    },
+    fastReply(raw){
+        let prose=String(raw||'').trim(),next=[];
+        const match=prose.match(/(?:^|\n)\s*(?:\*{1,2})?NEXT(?:\*{1,2})?:\s*([^\r\n]*)/i);
+        if(match){next=match[1].split('|').map(x=>this.clip(x.replace(/^[-*\s]+|[\s*]+$/g,''),160)).filter(x=>x.length>=6&&x.length<=160&&!/action one|action two|^option \d$/i.test(x));prose=prose.slice(0,match.index).trim();}
+        return {prose,next:[...new Set(next)].slice(0,2)};
+    },
+    rubric(text){
+        const results={};
+        for(const [key,alias] of [['action','ACTION|A'],['change','CHANGE|B'],['continuity','CONTINUITY|C'],['pacing','PACING|D']]){
+            const match=String(text||'').replace(/[*_`#]/g,'').match(new RegExp('(?:^|[\\s;,])(?:'+alias+')\\s*[:=]\\s*(1|0|PASS|FAIL|YES|NO)\\b','i'));
+            results[key]=match?(/^(?:1|pass|yes)$/i.test(match[1])?1:0):null;
+        }
+        return {results,valid:Object.values(results).every(x=>x!==null),passed:Object.values(results).every(x=>x===1)};
+    },
+    fastStats(run){return {fastRequests:run.fastRequests||0,fastPromptCharacters:run.fastPromptCharacters||0,fastGenerationMs:run.fastGenerationMs||0,fastAcceptedWords:run.fastAcceptedWords||0,fastElapsedMs:run.fastElapsedMs||0,fastChoiceFallbacks:run.fastChoiceFallbacks||0,fastWordsPerSecond:run.fastElapsedMs>0?Math.round((run.fastAcceptedWords||0)*100000/run.fastElapsedMs)/100:null,wordsPerSecond:run.elapsedMs>0?Math.round(run.words*100000/run.elapsedMs)/100:null,estimatedRemainingHours:run.fastElapsedMs>0&&run.fastAcceptedWords>0?Math.round(Math.max(0,run.target-run.words)*run.fastElapsedMs/run.fastAcceptedWords/360000)/10:null,qualityUnscored:run.qualityUnscored||0,rubricFailures:run.rubricFailures||{},fastArcStageCounts:run.fastArcStageCounts||Array(8).fill(0)};},
     async openEndurance(){
         if(typeof indexedDB==='undefined')throw Error('Endurance requires IndexedDB');
         return new Promise((resolve,reject)=>{const q=indexedDB.open('EllipsisLM-Endurance-Scratch-v2',1);q.onupgradeneeded=()=>{q.result.createObjectStore('checkpoint');q.result.createObjectStore('turns');};q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error);});
@@ -126,5 +166,5 @@ const StoryQuality = {
         await new Promise((resolve,reject)=>{const tx=db.transaction(['checkpoint','turns'],'readwrite');tx.objectStore('checkpoint').clear();tx.objectStore('turns').clear();tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);});
         return this.createEndurance(target);
     },
-    metrics(r){return {targetWords:r.target,acceptedWords:r.words,equivalentReadingHours:Math.round(r.words/12000*100)/100,turns:r.turns,accepted:r.accepted,rejected:r.rejected,retries:r.retries,repeat:r.repeat,short:r.short,stageCounts:r.stageCounts,qualitySamples:r.qualitySamples,qualityPassed:r.qualityPassed,qualityFailed:r.qualityFailed,elapsedMs:r.elapsedMs,checkpointSaved:!!r.checkpointSaved};}
+    metrics(r){return {targetWords:r.target,acceptedWords:r.words,equivalentReadingHours:Math.round(r.words/12000*100)/100,turns:r.turns,accepted:r.accepted,rejected:r.rejected,retries:r.retries,repeat:r.repeat,short:r.short,stageCounts:r.stageCounts,qualitySamples:r.qualitySamples,qualityPassed:r.qualityPassed,qualityFailed:r.qualityFailed,elapsedMs:r.elapsedMs,checkpointSaved:!!r.checkpointSaved,...this.fastStats(r)};}
 };

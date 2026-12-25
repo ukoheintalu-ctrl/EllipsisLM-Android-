@@ -56,14 +56,14 @@ rep("            async generateMapGrid(contextObj = {}, onProgress = null) {\n  
                     try{
                         onProgress?.(1,1,'Starting location');
                         const raw=await APIService.callAI(StoryQuality.mapPrompt(fixture,[coord]),false,null,false,{profile:'structured',mobileAgent:'map',max_tokens:384});
-                        const valid=StoryQuality.mapTiles(UTILITY.parseAdjacentLocationsXml(raw),[coord]);
+                        const valid=StoryQuality.parseMapResponse(raw,[coord],[],x=>UTILITY.parseAdjacentLocationsXml(x));
                         if(valid.length){const target=grid.find(l=>l.coords.x===coord.x&&l.coords.y===coord.y);Object.assign(target,valid[0]);}
                     }catch(err){console.warn('Starting location was not generated; keeping map empty.',err);}
                     return grid;
                 }""")
 rep('const chunkSize = 3;', 'const chunkSize = state.apiProvider==="koboldcpp"?1:3;')
 rep("const aiResponse = await APIService.callAI(prompt, false, null, false, { profile: 'structured' });\n                            const locationsArray = UTILITY.parseAdjacentLocationsXml(aiResponse);",
-    "const aiResponse = await APIService.callAI(prompt, false, null, false, { profile: 'structured', mobileAgent:'map', max_tokens:384 });\n                            const locationsArray = StoryQuality.mapTiles(UTILITY.parseAdjacentLocationsXml(aiResponse),batch,state.worldMap.grid);")
+    "const aiResponse = await APIService.callAI(prompt, false, null, false, { profile: 'structured', mobileAgent:'map', max_tokens:384 });\n                            const locationsArray = StoryQuality.parseMapResponse(aiResponse,batch,state.worldMap.grid,x=>UTILITY.parseAdjacentLocationsXml(x));")
 rep("const aiResponse = await APIService.callAI(prompt, false, null, false, { profile: 'structured' });", "const aiResponse = await APIService.callAI(prompt, false, null, false, { profile: 'structured', mobileAgent:'mapNpc', max_tokens:320 });")
 rep('if (state.enableLocationCharacters !== false) {\n                                            this.generateLocationCharacters(targetLoc, true)', 'if (state.enableLocationCharacters !== false && StoryQuality.confirmedLocation(targetLoc,state)) {\n                                            this.generateLocationCharacters(targetLoc, true)')
 # Keep regional full-map generation explicit and background rather than masquerading as story turns.
