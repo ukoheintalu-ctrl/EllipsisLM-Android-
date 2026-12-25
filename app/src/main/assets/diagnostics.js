@@ -1,10 +1,10 @@
-/* EllipsisLM 2.6: opt-in, local, non-destructive Android diagnostics.
+/* EllipsisLM 2.7: opt-in, local, non-destructive Android diagnostics.
  * No stories, prompts, response text, API keys, URLs, filenames, stack traces
  * or identifiers are collected. Synthetic prompts only go to 127.0.0.1:5001.
  */
 const Diagnostics = (() => {
     'use strict';
-    const VERSION='2.6-android', BASE='http://127.0.0.1:5001', KEY='ellipsislm-diagnostics-last-v1';
+    const VERSION='2.7-android', BASE='http://127.0.0.1:5001', KEY='ellipsislm-diagnostics-last-v1';
     const scriptNames=['index.html','android-free.js','mobile-edition.js','world-discovery.js','reader-flow.js','mobile-agents.js','generation-options.js','story-memory.js','reader-desk.js','diagnostics.js','pollinations-free.js','reading-screen.js'];
     const agentNames=['turnAnalysis','stats','journal','knowledge','persona','choices','text','director','event','eventManual','visual','visualManual','casting'];
     const lengths=['normal','short','medium','long','novel'],styles=['normal','prose','roleplay'];
@@ -19,7 +19,7 @@ const Diagnostics = (() => {
     const finite=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0?v:null;
     const retain=(array,obj)=>{array.push(obj);if(array.length>80)array.shift();};
     const reason=e=>e?.name==='AbortError'?'cancelled':e?.name==='TimeoutError'?'timeout':e?.name==='TypeError'?'network-or-runtime':e?.name==='QuotaExceededError'?'storage-quota':e?.diagnosticCode?'assertion':'error';
-    const safeCodes=new Set(['agent-flags','analysis-dependencies','generation-rules','master-chance','length-limits','sentence-ending','complete-prefix','choice-count','choice-cleaning','narrator-perspective','repeated-opening','new-scene','memory-count','archive-lookup','search-lookup','private-exclusion','append-index','history-page','storage-roundtrip','ui-controls','encoding','live-empty','live-stream','model-list']);
+    const safeCodes=new Set(['agent-flags','analysis-dependencies','generation-rules','master-chance','length-limits','sentence-ending','complete-prefix','choice-count','choice-cleaning','narrator-perspective','repeated-opening','new-scene','memory-count','archive-lookup','search-lookup','private-exclusion','append-index','history-page','storage-roundtrip','ui-controls','encoding','live-empty','live-stream','model-list','retreat-contradiction','retreat-unresolved','retreat-outcome','retreat-obstacle','latest-action']);
     let modal=null,controller=null,last=null,running=false,serverContext=null,serverContextSource='unverified';
     const $=id=>modal?.querySelector('#ed-'+id);
     function state(){try{return StateManager.getState()||{};}catch{return {};}}
@@ -72,8 +72,8 @@ const Diagnostics = (() => {
         });
     }
     function recordProgression(outcome,issue){
-        const issues=['repeated-opening','player-voice','unrequested-action','shutdown-unresolved','reset-unresolved','recycled-scene','empty','incomplete','author-approved','other'];
-        retain(runtime.progression,{outcome:safeEnum(outcome,['rejected','recovered','failed','salvaged','review','approved']),issue:safeEnum(issue,issues),seconds:Math.round((Date.now()-epoch)/1000)});
+        const issues=['repeated-opening','player-voice','unrequested-action','shutdown-unresolved','reset-unresolved','retreat-unresolved','readiness-unresolved','stream-timeout','transport-interrupted','recycled-scene','empty','incomplete','author-approved','other'];
+        retain(runtime.progression,{outcome:safeEnum(outcome,['accepted','rejected','recovered','failed','salvaged','review','approved']),issue:issue?safeEnum(issue,issues):null,seconds:Math.round((Date.now()-epoch)/1000)});
     }
     function recordImage(data){
         retain(runtime.images,{provider:safeEnum(data.provider,['pollinations']),outcome:safeEnum(data.outcome,['success','rate-limited','timeout','network','provider-error','invalid-image','error']),elapsedMs:finite(data.elapsedMs)===null?null:ms(data.elapsedMs),width:finite(data.width),height:finite(data.height),bytes:finite(data.bytes),mime:safeEnum(data.mime,['image/jpeg','image/png','image/webp'])});
@@ -286,7 +286,13 @@ const Diagnostics = (() => {
         expect(!m.invalidTurn('You scan the map, revealing an open passage to the north. The chart marks a hidden stairway.',scan),'new-scene');
         expect(!m.invalidTurn('You open the map. A new passage is marked in blue.',scan),'new-scene');
         expect(!!m.invalidTurn('You walk into the next room. The map is on the wall.',scan),'new-scene');
-        return status('pass','Repeated intro, player-voice takeover and unrequested actions detected. Legitimate map scans and observable consequences accepted.');
+        const escape=m.meta({charToAct:narrator},{characters:[player,narrator],apiProvider:'koboldcpp',responseLength:'long'},[msg('intro','The cavern pulses. The interface offers another scan.'),msg('a','Ignore it and run away from the cavern.',{character_id:player.id})]);
+        expect(!!m.invalidTurn('The glow deepens. You’ve just initiated another scan of the cavern.',escape),'retreat-contradiction');
+        expect(!!m.invalidTurn('The pulse intensifies, a strange echo of the old signal.',escape),'retreat-unresolved');
+        expect(!m.invalidTurn('You run away from the cavern. The glow recedes behind you.',escape),'retreat-outcome');
+        expect(!m.invalidTurn('Your attempted retreat is blocked by a falling gate. The exit is sealed.',escape),'retreat-obstacle');
+        expect(m.render(escape,512).text.includes('Ignore it and run away from the cavern.'),'latest-action');
+        return status('pass','Repeated intros, ignored retreat and unrequested actions detected. Actual escape, concrete obstacles and legitimate map scans accepted.');
     }
     async function checkMemory(full,signal,notify){
         const history=[],count=full?5000:150,m=isolatedMemory(),player={id:'diag-player',is_user:true};
@@ -422,25 +428,26 @@ const Diagnostics = (() => {
     const plan=mode=>['ui','layout','composer','choiceInteraction','savedStory','rotation','fullscreen','imagePipeline','offline','storage','agents','scheduler','text','choices','progression','memory',...(mode==='full'?['reservation']:[]),'connection','context',...(mode==='full'?['benchmark','liveChoices','liveProgression','liveAgents','longContext']:[])];
     async function liveProgression(model,signal){
         const m=isolatedMemory(),player={id:'diag-player',name:'Traveler',is_user:true},narrator={id:'diag-narrator',name:'Narrator',is_narrator:true};
-        const actions=['Scan the map, quickly.','Switch off the terminal and assistant.','Inspect the door manually.'];
-        const scene=['A map, terminal and assistant are online. A locked service door sits nearby.','The map reveals a mechanical door catch.','The terminal went dark and the assistant fell silent.'];
+        const actions=['Scan the map, quickly.','Switch off the terminal and assistant.','Inspect the door manually.','Ignore the signal and run away from the station.'];
+        const scene=['A map, terminal and assistant are online. A locked service door sits nearby.','The map reveals a mechanical door catch.','The terminal went dark and the assistant fell silent.','The service door is open. An old signal invites another scan, but the road outside is clear.'];
         const h=[msg('intro',scene[0])],turns=[];
         for(let i=0;i<actions.length;i++){
-            checkAbort(signal);h.push(msg('a'+i,actions[i],{character_id:player.id}));
-            const meta=m.meta({charToAct:narrator},{characters:[player,narrator],responseStyle:'prose'},h);let record={turn:i+1,valid:false,attempts:[]},accepted='';
+            checkAbort(signal);if(i===3)h.push(msg('temptation','A signal pulses by the open door. The road away is clear. The station display suggests another scan.'));h.push(msg('a'+i,actions[i],{character_id:player.id}));
+            const meta=m.meta({charToAct:narrator,system_prompt:'You are in an old station. A mysterious signal initially drew attention. The reader chooses what happens next.'},{characters:[player,narrator],apiProvider:'koboldcpp',koboldcpp_context_size:4096,responseStyle:'normal',responseLength:'medium'},h);let record={turn:i+1,valid:false,attempts:[]},accepted='';
             for(let attempt=0;attempt<2&&!accepted;attempt++){
                 try{
-                    const out=await generate(model,m.recoveryPrompt(meta,128).text,128,signal);
+                    const input=attempt?m.recoveryPrompt(meta,128).text:m.render(meta,128).text;
+                    const out=await generate(model,input,128,signal);
                     const issue=m.invalidTurn(out.text,meta),complete=ReaderFlow.complete(out.text),ok=!issue&&complete&&out.metrics.streamFinished;
                     record.attempts.push({valid:ok,issue:ok?null:issue?m.progressionCode(issue):complete?'incomplete-stream':'incomplete',totalMs:out.metrics.totalMs,finishReason:out.metrics.finishReason,completeEnding:complete});
                     if(ok)accepted=out.text;else{meta.retryReason=issue||'incomplete ending';const prefix=m.validPrefix(out.text,meta);if(prefix&&out.metrics.streamFinished){accepted=prefix;record.salvaged=true;}}
                 }catch(e){checkAbort(signal);record.attempts.push({valid:false,category:reason(e)});}
             }
             record.valid=!!accepted;turns.push(record);
-            h.push(msg('r'+i,accepted||scene[Math.min(i+1,2)]));
+            h.push(msg('r'+i,accepted||scene[Math.min(i+1,scene.length-1)]));
         }
         const passed=turns.filter(t=>t.valid).length;
-        return status(passed===3?'pass':'fail',passed+' of 3 live turns passed the production recovery-prompt and validation path. Each failed attempt includes a reason category; bad output is not counted as success.',{passed,turns});
+        return status(passed===actions.length?'pass':'fail',passed+' of '+actions.length+' live turns passed production story prompts, action validation and bounded retry. Each failed attempt includes a reason category; bad output is not counted as success.',{passed,turns});
     }
     async function liveAgents(model,signal){
         const fixtures=[
@@ -541,7 +548,7 @@ const Diagnostics = (() => {
     function open(){
         if(modal?.open){render();return;}
         const d=document.createElement('dialog');d.id='ell-diagnostics';d.setAttribute('aria-labelledby','ed-title');
-        d.innerHTML='<div class="ed-shell"><header class="ed-header"><div><h2 id="ed-title">Diagnostics &amp; Testing</h2><p>EllipsisLM 2.6 · on-device checks</p></div><button type="button" id="ed-close">Close</button></header><div class="ed-body"><p class="ed-muted">Test the Android app without changing your stories or settings. Only synthetic prompts go to local KoboldCPP. No cloud requests or automatic uploads.</p><div class="ed-controls"><button type="button" id="ed-quick" class="ed-primary">Quick tests</button><button type="button" id="ed-full">Run all tests</button><button type="button" id="ed-stop" class="ed-full" disabled>Stop tests</button></div><p class="ed-muted">Run all tests automatically checks the interface, storage, story engine, queue, million-word memory and live local AI. It waits for active story work and pauses optional agents. Keep Termux running. A full test may take several minutes.</p><progress id="ed-progress" class="ed-progress" value="0" max="9"></progress><p id="ed-status" role="status" aria-live="polite">Ready to test.</p><section><h3 id="ed-summary">No tests run yet.</h3><div id="ed-results"></div></section><section><h3>Session performance monitor</h3><p id="ed-monitor" class="ed-muted"></p><button type="button" id="ed-refresh">Refresh monitor</button></section><p class="ed-muted">Fullscreen uses actual native system bars; other UI checks use WebView fixtures. Native keyboard, physical rotation and airplane mode cannot be triggered here. No manual checklist is required.</p><p class="ed-muted">Report contains test outcomes, model settings, device capability estimates and anonymized error and resource categories. No story text, prompts, credentials, model filename or generated text. The monitor records only queue/execution timing, prompt/output character counts and requested token budgets. Error locations are limited to bundled app script names and line numbers. No Android system logs or thermal readings.</p></div><footer class="ed-footer"><button type="button" id="ed-copy">Copy report</button><button type="button" id="ed-export" class="ed-primary">Export report</button></footer></div>';
+        d.innerHTML='<div class="ed-shell"><header class="ed-header"><div><h2 id="ed-title">Diagnostics &amp; Testing</h2><p>EllipsisLM 2.7 · on-device checks</p></div><button type="button" id="ed-close">Close</button></header><div class="ed-body"><p class="ed-muted">Test the Android app without changing your stories or settings. Only synthetic prompts go to local KoboldCPP. No cloud requests or automatic uploads.</p><div class="ed-controls"><button type="button" id="ed-quick" class="ed-primary">Quick tests</button><button type="button" id="ed-full">Run all tests</button><button type="button" id="ed-stop" class="ed-full" disabled>Stop tests</button></div><p class="ed-muted">Run all tests automatically checks the interface, storage, story engine, queue, million-word memory and live local AI. It waits for active story work and pauses optional agents. Keep Termux running. A full test may take several minutes.</p><progress id="ed-progress" class="ed-progress" value="0" max="9"></progress><p id="ed-status" role="status" aria-live="polite">Ready to test.</p><section><h3 id="ed-summary">No tests run yet.</h3><div id="ed-results"></div></section><section><h3>Session performance monitor</h3><p id="ed-monitor" class="ed-muted"></p><button type="button" id="ed-refresh">Refresh monitor</button></section><p class="ed-muted">Fullscreen uses actual native system bars; other UI checks use WebView fixtures. Native keyboard, physical rotation and airplane mode cannot be triggered here. No manual checklist is required.</p><p class="ed-muted">Report contains test outcomes, model settings, device capability estimates and anonymized error and resource categories. No story text, prompts, credentials, model filename or generated text. The monitor records only queue/execution timing, prompt/output character counts and requested token budgets. Error locations are limited to bundled app script names and line numbers. No Android system logs or thermal readings.</p></div><footer class="ed-footer"><button type="button" id="ed-copy">Copy report</button><button type="button" id="ed-export" class="ed-primary">Export report</button></footer></div>';
         modal=d;document.body.append(d);
         $('close').onclick=close;$('quick').onclick=()=>run('quick');$('full').onclick=()=>run('full');$('stop').onclick=()=>{controller?.abort();setStatus('Stopping after the current operation…');};
         $('refresh').onclick=render;$('copy').onclick=copyJSON;$('export').onclick=exportJSON;
