@@ -2,7 +2,7 @@
  * Chat history remains authoritative. Disk memory is a rebuildable extractive index,
  * never an invented summary, and never shared across stories or branches. */
 const StoryMemory = {
-    cache: new Map(), writes: new Map(), owners: new Map(), stories: new Map(), warned: false, archiveCache:new Map(), identityCache:new WeakMap(), historyPage:null, pageSize:80,
+    cache: new Map(), writes: new Map(), owners: new Map(), stories: new Map(), warned: false, archiveCache:new Map(), persistedFingerprint:new Map(), identityCache:new WeakMap(), historyPage:null, pageSize:80,
     key(s,n){return JSON.stringify([String(s),String(n)]);},
     remember(k,record){this.cache.delete(k);this.cache.set(k,record);while(this.cache.size>16)this.cache.delete(this.cache.keys().next().value);},
     indexStory(story){if(!story?.id)return;const id=String(story.id);this.stories.set(id,{id,name:String(story.name||'Story'),player:this.activePlayer(story)});for(const n of story.narratives||[])if(n?.id)this.owners.set(String(n.id),id);},
@@ -27,7 +27,11 @@ const StoryMemory = {
         const middle=chosen.sort((a,b)=>a.i-b.i).map(x=>x.s).join(' … ');
         return this.clip([middle,last].filter((x,i,arr)=>x&&arr.indexOf(x)===i).join(' … '),n);
     },
-    words(t){return new Set((this.clean(t).toLowerCase().match(/[\p{L}\p{N}]{4,}/gu)||[]).filter(w=>!['that','this','with','from','your','their','they','have','been','were','what','when','then','into','there','would','could','should','which','about','before','after'].includes(w)));},
+    stopWords:new Set(['that','this','with','from','your','their','they','have','been','were','what','when','then','into','there','would','could','should','which','about','before','after']),
+    words(t){
+        const terms=new Set(this.clean(t).toLowerCase().match(/[\p{L}\p{N}]{4,}/gu)||[]);
+        for(const word of this.stopWords)terms.delete(word);return terms;
+    },
     hash(t){let h=2166136261;for(let i=0;i<t.length;i++){h^=t.charCodeAt(i);h=Math.imul(h,16777619);}return (h>>>0).toString(16);},
     messages(history,actor=null){
         // No hidden examples, private DMs or other characters' exclusive knowledge.
@@ -75,9 +79,19 @@ const StoryMemory = {
         const player=isActive?this.activePlayer(active):this.stories.get(storyId)?.player;
         const key=this.key(storyId,id);
         const record=this.snapshot(id,state.chat_history,player,{...state,storyId},this.cache.get(key));
+        const cached=this.cache.get(key);
+        if(cached&&cached.fingerprint===record.fingerprint&&cached.playerId===record.playerId&&
+            JSON.stringify(cached.timeline)===JSON.stringify(record.timeline)&&
+            JSON.stringify(cached.relationships)===JSON.stringify(record.relationships)&&
+            JSON.stringify(cached.location)===JSON.stringify(record.location)&&this.persistedFingerprint?.get(key)===record.fingerprint){
+            return this.writes.get(key)||Promise.resolve();
+        }
+        this.persistedFingerprint.delete(key);
         this.remember(key,record);
         const previous=this.writes.get(key)||Promise.resolve();
-        const job=previous.catch(()=>{}).then(()=>this.native('storyMemoryWrite',{storyId,narrativeId:id,data:JSON.stringify(record)})).catch(e=>this.warn(e));
+        const job=previous.catch(()=>{}).then(()=>this.native('storyMemoryWrite',{storyId,narrativeId:id,data:JSON.stringify(record)})).then(()=>{
+            if(this.cache.get(key)===record){this.persistedFingerprint.set(key,record.fingerprint);while(this.persistedFingerprint.size>16)this.persistedFingerprint.delete(this.persistedFingerprint.keys().next().value);}
+        }).catch(e=>{this.persistedFingerprint.delete(key);this.warn(e);});
         this.writes.set(key,job);
         job.finally(()=>{if(this.writes.get(key)===job)this.writes.delete(key);});
         return job;
@@ -126,12 +140,25 @@ const StoryMemory = {
         return index;
     },
     searchArchive(meta,query,excluded){
-        const index=this.archiveIndex(meta),scores=new Map();
-        for(const word of query){for(const i of index.postings.get(word)||[]){
-            if(i>=index.history.length-12||excluded.has(index.keys[i]))continue;
-            scores.set(i,(scores.get(i)||0)+1+Math.log(1+index.history.length/(index.postings.get(word)?.length||1)));
-        }}
-        return [...scores].sort((a,b)=>b[1]-a[1]||b[0]-a[0]).slice(0,8).map(([i,score])=>({key:index.keys[i],index:i,player:this.isPlayer(index.history[i],meta.player),note:this.excerpt(index.history[i].content,300,[...query].join(' ')),score}));
+        const index=this.archiveIndex(meta),scores=new Map(),length=index.history.length,cutoff=length-12;
+        for(const word of query){
+            const postings=index.postings.get(word);if(!postings?.length)continue;
+            const weight=Math.log(1+length/postings.length);
+            for(const i of postings){
+                if(i>=cutoff||excluded.has(index.keys[i]))continue;
+                scores.set(i,(scores.get(i)||0)+1+weight);
+            }
+        }
+        // Only eight passages are ever consumed. Keep a bounded, ordered
+        // result list instead of sorting every hit in a million-word archive.
+        const top=[];
+        for(const [i,score] of scores){
+            if(top.length===8){const last=top[7];if(score<last[1]||score===last[1]&&i<last[0])continue;}
+            let n=0;while(n<top.length&&(top[n][1]>score||top[n][1]===score&&top[n][0]>i))n++;
+            top.splice(n,0,[i,score]);if(top.length>8)top.pop();
+        }
+        const terms=[...query].join(' ');
+        return top.map(([i,score])=>({key:index.keys[i],index:i,player:this.isPlayer(index.history[i],meta.player),note:this.excerpt(index.history[i].content,300,terms),score}));
     },
     page(state){
         const total=(state?.chat_history||[]).length,key=this.key(state?.id||'',state?.narrativeId||'');
@@ -385,7 +412,7 @@ const StoryMemory = {
         const db=DBService.saveNarrative;
         DBService.saveNarrative=async function(n){const ok=await db.call(this,n);if(ok)await StoryMemory.persist(n);return ok;};
         const remove=DBService.deleteNarrative;
-        DBService.deleteNarrative=async function(id){const ok=await remove.call(this,id);if(ok){const storyId=StoryMemory.owners.get(String(id));const key=StoryMemory.key(storyId,id);StoryMemory.cache.delete(key);StoryMemory.archiveCache.delete(key);try{await (StoryMemory.writes.get(key)||Promise.resolve());await StoryMemory.native('storyMemoryDelete',{storyId:storyId||'',narrativeId:String(id)});StoryMemory.owners.delete(String(id));}catch(e){StoryMemory.warn(e);}}return ok;};
+        DBService.deleteNarrative=async function(id){const ok=await remove.call(this,id);if(ok){const storyId=StoryMemory.owners.get(String(id));const key=StoryMemory.key(storyId,id);StoryMemory.cache.delete(key);StoryMemory.persistedFingerprint.delete(key);StoryMemory.archiveCache.delete(key);try{await (StoryMemory.writes.get(key)||Promise.resolve());await StoryMemory.native('storyMemoryDelete',{storyId:storyId||'',narrativeId:String(id)});StoryMemory.owners.delete(String(id));}catch(e){StoryMemory.warn(e);}}return ok;};
         const guide=ReaderFlow.guidance;
         ReaderFlow.guidance=function(prompt,state,tokens){
             if(!prompt?.storyMemory)return guide.call(this,prompt,state,tokens);
@@ -452,7 +479,7 @@ const StoryMemory = {
         // Loading a narrative can restore memory immediately without waiting for
         // the next generation; DB remains the source of truth if the file is absent.
         const clear=DBService.clearStore;
-        DBService.clearStore=async function(store){const ok=await clear.call(this,store);if(ok&&store==='narratives'){await Promise.all([...StoryMemory.writes.values()]);StoryMemory.cache.clear();StoryMemory.archiveCache.clear();StoryMemory.historyPage=null;StoryMemory.owners.clear();StoryMemory.stories.clear();try{await StoryMemory.native('storyMemoryClear',{});}catch(e){StoryMemory.warn(e);}}return ok;};
+        DBService.clearStore=async function(store){const ok=await clear.call(this,store);if(ok&&store==='narratives'){await Promise.all([...StoryMemory.writes.values()]);StoryMemory.cache.clear();StoryMemory.persistedFingerprint.clear();StoryMemory.archiveCache.clear();StoryMemory.historyPage=null;StoryMemory.owners.clear();StoryMemory.stories.clear();try{await StoryMemory.native('storyMemoryClear',{});}catch(e){StoryMemory.warn(e);}}return ok;};
         const choices=ReaderFlow.choicePrompt;
         ReaderFlow.choicePrompt=function(state,last){
             // Preserve edited templates and the existing remote-provider path.
