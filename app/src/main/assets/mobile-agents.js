@@ -20,20 +20,29 @@ const MobileAgents = {
     },
     serverContexts:new Map(),
     contextOrigin(s){try{return new URL(s?.koboldcpp_url||'http://127.0.0.1:5001').origin;}catch{return '';}},
-    setServerContext(s,n){if(Number.isInteger(n)&&n>=1024&&n<=1048576)this.serverContexts.set(this.contextOrigin(s),{value:n,until:Date.now()+60000});},
+    setServerContext(s,n,source='allocated'){if(Number.isInteger(n)&&n>=1024&&n<=1048576)this.serverContexts.set(this.contextOrigin(s),{value:n,source,until:Date.now()+60000});},
     contextLimit(s){
         const configured=Math.max(1024,Math.min(16384,Number(s?.koboldcpp_context_size)||4096));
-        const known=this.serverContexts.get(this.contextOrigin(s));return known?.until>Date.now()&&known.value?Math.min(configured,known.value):configured;
+        const known=this.serverContexts.get(this.contextOrigin(s));
+        return known?.until>Date.now()&&known.value?Math.min(configured,known.value):Math.min(configured,4096);
+    },
+    async probeContext(s,signal){
+        const origin=this.contextOrigin(s);if(!origin||typeof fetch!=='function')return {value:null,source:'unverified'};
+        for(const [path,source] of [['/api/extra/true_max_context_length','allocated'],['/api/v1/config/max_context_length','reported']]){
+            if(signal?.aborted)throw new DOMException('Aborted','AbortError');
+            const ctrl=new AbortController(),cancel=()=>ctrl.abort(),timer=setTimeout(cancel,1600);
+            signal?.addEventListener('abort',cancel,{once:true});
+            try{const res=await fetch(origin+path,{signal:ctrl.signal});if(res.ok){const data=await res.json(),n=Number(data?.value??data?.max_context_length);if(Number.isInteger(n)&&n>=1024&&n<=1048576){this.setServerContext(s,n,source);return {value:n,source};}}}catch{}finally{clearTimeout(timer);signal?.removeEventListener('abort',cancel);}
+        }
+        this.serverContexts.set(origin,{value:null,source:'unverified',until:Date.now()+60000});
+        return {value:null,source:'unverified'};
     },
     async refreshContext(s,signal){
-        const origin=this.contextOrigin(s),known=this.serverContexts.get(origin);
-        if(!origin||known?.until>Date.now()||typeof fetch!=='function')return;
-        const controller=new AbortController(),cancel=()=>controller.abort(),timer=setTimeout(cancel,1800);
-        signal?.addEventListener('abort',cancel,{once:true});if(signal?.aborted)cancel();
-        try{const res=await fetch(origin+'/api/extra/true_max_context_length',{signal:controller.signal});if(res.ok){const data=await res.json(),n=Number(data?.value);if(Number.isInteger(n)&&n>=1024&&n<=1048576){this.setServerContext(s,n);return;}}}catch{}finally{clearTimeout(timer);signal?.removeEventListener('abort',cancel);}
-        this.serverContexts.set(origin,{value:null,until:Date.now()+60000});
+        const known=this.serverContexts.get(this.contextOrigin(s));
+        if(known?.until>Date.now())return known;
+        return this.probeContext(s,signal);
     },
-    priority(agent){return !agent||['text','director','event','eventManual','visualManual'].includes(agent)?0:agent==='choices'?1:2;},
+    priority(agent){return !agent||['text','director','casting','event','eventManual','visualManual'].includes(agent)?0:agent==='choices'?1:2;},
     storyActive(){
         try{return !!(typeof NarrativeController!=='undefined'&&NarrativeController.RUNTIME?.activeRequestAbortController||typeof UIManager!=='undefined'&&UIManager.RUNTIME?.streamingInterval);}catch{return false;}
     },
@@ -97,7 +106,7 @@ const MobileAgents = {
         const active={job:j,controller,preempted:false};this.active=active;
         const propagate=()=>controller.abort();if(j.signal?.aborted)controller.abort();else j.signal?.addEventListener('abort',propagate,{once:true});
         try {
-            const budgets={turnAnalysis:320,stats:768,journal:256,knowledge:320,persona:320,choices:192,text:256,event:192,eventManual:192,visual:192,visualManual:192,director:256};
+            const budgets={casting:96,turnAnalysis:320,stats:768,journal:256,knowledge:320,persona:320,choices:192,text:256,event:192,eventManual:192,visual:192,visualManual:192,director:256};
             opts={...j.options,mobileSerialized:true};
             if(j.agent&&budgets[j.agent]){
                 opts.max_tokens=opts.max_tokens||budgets[j.agent];
