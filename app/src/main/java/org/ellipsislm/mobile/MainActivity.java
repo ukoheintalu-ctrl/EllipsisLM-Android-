@@ -13,6 +13,9 @@ import android.speech.tts.UtteranceProgressListener;
 import android.util.Base64;
 import android.view.View;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -42,6 +45,8 @@ public final class MainActivity extends Activity {
     private static final int PICK = 42, SAVE = 43;
     private static final long MAX_EXPORT = 128L * 1024 * 1024;
     private WebView web;
+    private FrameLayout content;
+    private boolean readingFullscreen;
     private StoryMemoryStore storyMemory;
     private ValueCallback<Uri[]> choose;
     private TextToSpeech tts;
@@ -58,19 +63,24 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         storyMemory = new StoryMemoryStore(this);
         try { storyMemory.ensureFolder(); } catch(IOException e) { toast("Story memory folder unavailable; chat history remains available."); }
-        web = new WebView(this);
-        web.setBackgroundColor(0xff111827);
-        setContentView(web);
+        // Insets belong to the parent, not the WebView: padding a WebView
+        // does not reliably resize its fixed-position HTML viewport.
+        content = new FrameLayout(this);
+        content.setBackgroundColor(0xff151719);
         if (Build.VERSION.SDK_INT >= 30) {
             getWindow().setDecorFitsSystemWindows(false);
-            web.setOnApplyWindowInsetsListener((v, insets) -> {
-                android.graphics.Insets edges = insets.getInsets(
-                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
-                v.setPadding(edges.left, edges.top, edges.right, edges.bottom);
-                return insets;
+            content.setOnApplyWindowInsetsListener((v, insets) -> {
+                updateInsets(insets);
+                return WindowInsets.CONSUMED;
             });
-            web.requestApplyInsets();
         }
+        web = new WebView(this);
+        web.setBackgroundColor(0xff151719);
+        content.addView(web, new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        setContentView(content);
+        if (Build.VERSION.SDK_INT >= 30) content.requestApplyInsets();
+        applyReadingMode();
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -137,6 +147,12 @@ public final class MainActivity extends Activity {
                     id = json.optString("id");
                     String action = json.getString("action");
                     switch (action) {
+                        case "setReadingFullscreen":
+                            readingFullscreen=json.getBoolean("enabled");
+                            applyReadingMode();
+                            response(reply,id,true,Boolean.toString(readingFullscreen)); break;
+                        case "readingLayout":
+                            response(reply,id,true,readingLayout().toString()); break;
                         case "external":
                             Uri uri = Uri.parse(json.getString("url"));
                             if (!"https".equals(uri.getScheme()) || uri.getHost()==null)
@@ -171,6 +187,8 @@ public final class MainActivity extends Activity {
                         case "koboldAbort":
                             String target=json.getString("target");
                             canceledCalls.add(target);
+                            // Also expire aborts that arrived just after a completed stream.
+                            web.postDelayed(() -> canceledCalls.remove(target), 30000);
                             HttpURLConnection active=localCalls.remove(target);
                             if (active!=null) active.disconnect();
                             response(reply,id,true,""); break;
@@ -234,6 +252,61 @@ public final class MainActivity extends Activity {
         web.loadUrl(START);
     }
 
+    private void updateInsets(WindowInsets insets) {
+        if (Build.VERSION.SDK_INT < 30 || content == null) return;
+        // Keep all physical cutouts safe in both modes. Normal mode always
+        // reserves status/navigation bars even during a transient animation.
+        android.graphics.Insets cutout = insets.getInsetsIgnoringVisibility(WindowInsets.Type.displayCutout());
+        android.graphics.Insets bars = readingFullscreen ? android.graphics.Insets.NONE :
+            insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars());
+        android.graphics.Insets ime = insets.getInsets(WindowInsets.Type.ime());
+        int left=Math.max(cutout.left,bars.left), top=Math.max(cutout.top,bars.top);
+        int right=Math.max(cutout.right,bars.right), bottom=Math.max(Math.max(cutout.bottom,bars.bottom),ime.bottom);
+        if(content.getPaddingLeft()!=left||content.getPaddingTop()!=top||
+           content.getPaddingRight()!=right||content.getPaddingBottom()!=bottom)
+            content.setPadding(left,top,right,bottom);
+    }
+
+    private void applyReadingMode() {
+        if (content == null) return;
+        if(Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController c=getWindow().getInsetsController();
+            if(c!=null){
+                c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                if(readingFullscreen)c.hide(WindowInsets.Type.systemBars());
+                else c.show(WindowInsets.Type.systemBars());
+            }
+            WindowInsets current=content.getRootWindowInsets();
+            if(current!=null)updateInsets(current);
+            content.requestApplyInsets();
+        } else {
+            if(readingFullscreen){
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+                content.setSystemUiVisibility(View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+            } else {
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+                content.setSystemUiVisibility(0);
+            }
+        }
+    }
+
+    private JSONObject readingLayout() throws Exception {
+        JSONObject data=new JSONObject().put("fullscreen",readingFullscreen)
+            .put("nativeInsets",Build.VERSION.SDK_INT>=30)
+            .put("contentHeightPx",web.getHeight());
+        if(Build.VERSION.SDK_INT>=30 && content.getRootWindowInsets()!=null){
+            WindowInsets insets=content.getRootWindowInsets();
+            int[] screen=new int[2];web.getLocationOnScreen(screen);
+            data.put("statusVisible",insets.isVisible(WindowInsets.Type.statusBars()))
+                .put("navigationVisible",insets.isVisible(WindowInsets.Type.navigationBars()))
+                .put("imeVisible",insets.isVisible(WindowInsets.Type.ime()))
+                .put("safeTopPx",insets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars()|WindowInsets.Type.displayCutout()).top)
+                .put("cutoutTopPx",insets.getInsetsIgnoringVisibility(WindowInsets.Type.displayCutout()).top)
+                .put("contentTopPx",screen[1]).put("topPaddingPx",content.getPaddingTop());
+        }
+        return data;
+    }
+
     // Only public, read-only discovery endpoints. No bridge to arbitrary hosts,
     // redirects, cookies, tokens, private addresses or model requests.
     private void publicHubGet(String address, JavaScriptReplyProxy reply, String id, boolean world) throws Exception {
@@ -277,7 +350,7 @@ public final class MainActivity extends Activity {
                 conn.setConnectTimeout(8000);
                 conn.setReadTimeout(12000);
                 conn.setRequestProperty("Accept",world&&official?"text/html":"application/json");
-                if(world)conn.setRequestProperty("User-Agent","EllipsisLM-Android/1.2 (https://github.com/ukoheintalu-ctrl/EllipsisLM-Android-)");
+                if(world)conn.setRequestProperty("User-Agent","EllipsisLM-Android/2.6 (https://github.com/ukoheintalu-ctrl/EllipsisLM-Android-)");
                 int status=conn.getResponseCode();
                 if (status!=200) throw new IOException("Hub HTTP "+status);
                 if (conn.getContentLengthLong()>2097152) throw new IOException("Hub response too large.");
@@ -306,7 +379,9 @@ public final class MainActivity extends Activity {
             !(path.equals("/v1/chat/completions") && method.equals("POST")) &&
             !(path.equals("/api/extra/abort") && method.equals("POST")) &&
             !(path.equals("/api/extra/tokencount") && method.equals("POST")) &&
-            !(path.equals("/api/v1/model") && method.equals("GET")))
+            !(path.equals("/api/v1/model") && method.equals("GET")) &&
+            !(path.equals("/api/extra/true_max_context_length") && method.equals("GET")) &&
+            !(path.equals("/api/v1/config/max_context_length") && method.equals("GET")))
             throw new IOException("Only local KoboldCPP text inference is permitted.");
         final String body=json.optString("body","");
         if (body.length()>700000) throw new IOException("Local request is too large.");
@@ -319,7 +394,7 @@ public final class MainActivity extends Activity {
                 if (canceledCalls.contains(id)) return;
                 conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(5000);
-                conn.setReadTimeout(300000);
+                conn.setReadTimeout(method.equals("GET") ? 5000 : 300000);
                 conn.setRequestMethod(method);
                 if (method.equals("POST")) {
                     conn.setDoOutput(true);
@@ -465,8 +540,10 @@ public final class MainActivity extends Activity {
         speechEvent(false);
         if (web != null) web.onPause();
     }
-    @Override protected void onResume() { super.onResume(); if (web != null) web.onResume(); }
+    @Override protected void onResume() { super.onResume(); if (web != null) { web.onResume(); applyReadingMode(); } }
+    @Override public void onWindowFocusChanged(boolean focused) { super.onWindowFocusChanged(focused); if(focused)applyReadingMode(); }
     @Override public void onBackPressed() {
+        if(readingFullscreen){readingFullscreen=false;applyReadingMode();if(web!=null)web.evaluateJavascript("window.ReadingScreen?.sync()",null);return;}
         new AlertDialog.Builder(this).setMessage("Close EllipsisLM? Your stories remain saved on this device.")
             .setNegativeButton("Stay",null).setPositiveButton("Close",(d,w)->finish()).show();
     }
