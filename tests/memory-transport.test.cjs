@@ -9,8 +9,8 @@ assert.equal(req.url,'/v1/chat/completions');chatCalls++;seen.push(p);const text
 assert(text.includes('Open the gate using the brass key.'));
 assert(!text.includes('PRIVATE SECRET'));
 if(phase==='repeat') {phase='new';return sse(res,old)}
-if(phase==='new'){assert(text.includes('Correct the rejected draft'));return sse(res,'The brass key turns. The iron gate swings inward, revealing a staircase.');}
-sse(res,'The gate opens and a staircase is visible.');
+if(phase==='new'){assert(text.includes('Avoid this problem:'));assert(text.length<2000);return sse(res,'The brass key turns. The iron gate swings inward, revealing a staircase.');}
+if(phase==='bad')return sse(res,old);sse(res,'The gate opens and a staircase is visible.');
 }catch(e){res.writeHead(500);res.end(String(e))}})});
 function method(name){const i=html.indexOf('            '+name),j=html.indexOf('\n            },',i)+14;assert(i>=0&&j>i);return html.slice(i,j);}
 (async()=>{await new Promise(r=>server.listen(0,'127.0.0.1',r));const ctx=vm.createContext({console,fetch,URL,TextDecoder,AbortController,DOMException,setTimeout,clearTimeout,window:{EllipsisNative:{}},StateManager:{getState:()=>state,data:{globalSettings:{mobilePerformance:'fast',readerMaxTokens:1024}},getLibrary:()=>({active_narrative_id:'play-1'})},ReactiveStore:{get state(){return state},getActiveLocationCharacters:()=>[],getCharacter:id=>state.characters.find(c=>c.id===id)},UTILITY:{stripCacheBreaks:x=>x,sanitizeModelResponse:x=>x,extractThinking:x=>({content:x,thinking:''})},DBService:{getAllStories:async()=>[],saveStory:async()=>true,deleteStory:async()=>true,saveNarrative:async()=>true,deleteNarrative:async()=>true,clearStore:async()=>true},AndroidFree:{async call(a,p){const key=p.storyId+':'+p.narrativeId;if(a==='storyMemoryWrite'){disk.set(key,p.data);return ''}if(a==='storyMemoryRead')return disk.get(key)||'';return ''}}});
@@ -21,8 +21,10 @@ function method(name){const i=html.indexOf('            '+name),j=html.indexOf('
  const comp={charToAct:actor,system_prompt:'Continue the adventure.',characters:'Player and Mira.',stats_context:'Health 100',event_master_prompt:'A clock stops.',location_context:'Gate'};
  const meta=ctx.SM.meta(comp,state,state.chat_history),prompt=ctx.SM.attach({text:'',images:[]},meta);
  const result=await ctx.R.completeTurn(prompt,state,new AbortController().signal);
- assert.equal(tokenChecks,1);assert.equal(chatCalls,2);assert(result.text.includes('staircase'));assert(!result.text.includes('dull amber'));assert.equal(seen[0].max_tokens,ctx.R.storyBudget(state));assert(seen[1].max_tokens<=512);
+ assert.equal(tokenChecks,1);assert.equal(chatCalls,2);assert(result.text.includes('staircase'));assert(!result.text.includes('dull amber'));assert.equal(seen[0].max_tokens,ctx.R.storyBudget(state));assert(seen[1].max_tokens<=224);
  const record=JSON.parse(disk.get('story-1:play-1'));assert.equal(record.messageCount,2);assert(!JSON.stringify(record).includes('PRIVATE SECRET'));
  assert(!JSON.stringify(record).includes('staircase'));assert(state.chat_history.length===3);
+ phase='bad';await assert.rejects(ctx.R.completeTurn(prompt,state,new AbortController().signal),e=>e.name==='StoryDraftNeedsReview'&&e.draft.includes('dull amber'));assert.equal(state.chat_history.length,3);
+ ctx.R.approvedDraft={stamp:ctx.R.reviewStamp(state),actorId:'m',text:'The gate opens.'};const approved=await ctx.R.completeTurn(prompt,state,new AbortController().signal);assert.equal(approved.text,'The gate opens.');assert.equal(chatCalls,4);
  console.log('PASS: memory integration with real HTTP/SSE parser: tokenizer request, action retained, private DM excluded, repeated paragraph retried once, new result returned, draft not saved.');
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>server.close());
