@@ -62,45 +62,47 @@ PY
 
 # Android reading profiles, touch discovery and one-tap import.
 python3 ../../../../scripts/mobile-optimize.py index.html
-node ../../../../tests/mobile-edition.test.cjs index.html
 
 # World Discovery: online references + original local adventures.
 python3 ../../../../scripts/world-optimize.py index.html
-node ../../../../tests/world-discovery.test.cjs index.html
 
 # Reader turn completion + mobile choose-your-own-adventure.
 python3 ../../../../scripts/reader-optimize.py index.html
-node ../../../../tests/reader-flow.test.cjs index.html
 
 # Independent agents, local inference scheduler, and context tool compatibility.
 python3 ../../../../scripts/agent-optimize.py index.html
-node ../../../../tests/agents.test.cjs index.html
 
 # Generation settings and master orchestration across all Android profiles.
 python3 ../../../../scripts/generation-optimize.py index.html
-node ../../../../tests/generation.test.cjs index.html
-node ../../../../tests/generation-transport.test.cjs index.html
 
 # Persistent local story memory and context-aware progression.
 python3 ../../../../scripts/memory-optimize.py index.html
-node ../../../../tests/story-memory.test.cjs index.html
 
-node ../../../../tests/memory-transport.test.cjs index.html
 
-node ../../../../tests/story-progression.test.cjs index.html
 
 # Offline story toolbox: search, pinned facts, guided retry, checkpoint copies.
 python3 ../../../../scripts/reader-desk-optimize.py index.html
-node ../../../../tests/reader-desk.test.cjs index.html
 
 # Final original graphite UI theme; all generation and data patches precede it.
 python3 ../../../../scripts/graphite-theme.py index.html
-node ../../../../tests/graphite-theme.test.cjs index.html
 
 # Isolated on-device diagnostics and privacy-safe performance reports.
 python3 ../../../../scripts/diagnostics-optimize.py index.html
 python3 ../../../../scripts/reader-performance-optimize.py index.html
 python3 ../../../../scripts/action-recovery-optimize.py index.html
+
+# Exercise all regression suites against the fully assembled app.
+node ../../../../tests/mobile-edition.test.cjs index.html
+node ../../../../tests/world-discovery.test.cjs index.html
+node ../../../../tests/reader-flow.test.cjs index.html
+node ../../../../tests/agents.test.cjs index.html
+node ../../../../tests/generation.test.cjs index.html
+node ../../../../tests/generation-transport.test.cjs index.html
+node ../../../../tests/story-memory.test.cjs index.html
+node ../../../../tests/memory-transport.test.cjs index.html
+node ../../../../tests/story-progression.test.cjs index.html
+node ../../../../tests/reader-desk.test.cjs index.html
+node ../../../../tests/graphite-theme.test.cjs index.html
 node ../../../../tests/diagnostics.test.cjs index.html
 node ../../../../tests/choice-performance.test.cjs index.html
 node ../../../../tests/progression-scheduler.test.cjs index.html
