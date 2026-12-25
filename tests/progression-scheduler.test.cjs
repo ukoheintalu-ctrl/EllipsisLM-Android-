@@ -16,7 +16,13 @@ assert(!M.invalidTurn('A mechanical interlock prevents shutdown. A red light app
 assert(M.invalidTurn('You initiated a full system reset and ran another diagnostic sweep.',meta('Wait for a response.')));
 assert.equal(M.actionTokenLimit(state,shut,1536),1024);
 assert.equal(M.actionTokenLimit(state,meta('Detailed instructions. '.repeat(30)),1536),1536);
-assert(M.render(shut,1024).text.length<=10500);
+assert(M.render(shut,1024).text.length<=5200);
+const scan=meta('Scan the map, quickly.');
+assert(!M.invalidTurn('You scan the map, revealing a hidden passage.',scan));
+assert(!M.invalidTurn('You open the map. A hidden passage is marked in red.',scan));
+assert(M.invalidTurn('You walk away from the map and leave the room.',scan));
+assert(M.recoveryPrompt(scan).text.includes('Scan the map, quickly.'));
+assert(M.recoveryPrompt(scan).text.length<2000);
 console.log('PASS: shutdown outcome, blocked actions, player agency, adaptive output cap and compact prompt.');
 (async()=>{
  const scheduler=Object.assign(Object.create(A),{queue:[],periodic:new Map(),periodicRunning:new Set(),busy:false,active:null,scheduled:false,timer:null,holdUntil:0,diagnosticPending:false,diagnosticLock:false,deferredCount:0,storyActive:()=>false});
