@@ -213,6 +213,13 @@ const StoryMemory = {
         const scene=this.clean(value).replace(/(?:^|\n\s*\n)(?:Do you|Will you|Would you|What do you|Which (?:action|option)|What will you)\b[^\n]*\?\s*$/i,'').trim();
         return this.sceneTail(scene,max);
     },
+    retreatScene(value,max){
+        const scene=this.resolvedScene(value,Math.max(max,900));
+        // A superseded invitation is not an event or a constraint on departure.
+        const sentences=scene.match(/[^.!?]+[.!?]?/g)||[];
+        const retained=sentences.filter(x=>!/\b(?:suggests?|invites?|urges?|encourages?|tempts?|asks? you)\b[^.!?]{0,80}\b(?:scan|investigat|analy[sz]|inspect)/i.test(x));
+        return this.sceneTail(retained.join(' ').trim()||scene,max);
+    },
     readinessRequested(action){return /\b(?:battle ready|combat ready|prepare (?:for combat|defen[cs]e)|ready (?:the |my |your )?(?:weapons|defen[cs]es)|raise (?:the |my |your )?shields)\b/i.test(action);},
     readinessResolved(prose){
         const lead=String(prose||'').slice(0,1000);
@@ -222,7 +229,7 @@ const StoryMemory = {
     },
     actionDirective(action){
         if(!action)return '';
-        if(this.retreatRequested(action))return 'The player is leaving or trying to escape, not obliged to continue the previous investigation. Any earlier invitation to investigate is obsolete. Begin with actual movement away and a changed distance/location, or an attempted retreat stopped by a concrete physical obstacle. Do not have the player initiate another scan, approach the danger, or choose to stay unless explicitly requested in this action. Do not merely describe the danger again.';
+        if(this.retreatRequested(action))return 'The decision is to LEAVE, not investigate. Begin with the physical result of leaving: movement away, changed distance/location, or an attempted retreat stopped by a concrete physical obstacle. If the route is clear, the departure succeeds; do not invent a barrier to prolong the scene. The abandoned investigation is over. Do not have the player initiate another scan, approach the danger, or choose to stay unless explicitly requested in this action. Do not merely describe the danger again.';
         if(this.readinessRequested(action))return 'Show readiness confirmed or a specific obstacle, then resolve the rest of the action. Do not invent another decision.';
         if(/\b(?:scan|analy[sz]e|inspect|investigate|examine|check)\b/i.test(action))return 'Start with something the action actually reveals, a changed reading, a discovery or a specific obstacle. Do not repeat the same examination or its motivation.';
         return '';
@@ -234,7 +241,8 @@ const StoryMemory = {
         const attempted=/\b(?:retreat|withdraw|escape|flee|run away|leave|depart|disengage|reverse|turn away|turn around|pull away|back away|head away|course away|away from|engines? (?:reverse|reversed|roar|roared|strain|strained)|throttl\w*|propulsion|rudder|exit|way out)\b/i;
         const barrier=/\b(?:blocked|blocks?|prevent\w*|jam(?:s|med)?|stalls?|stalled|failed?|fails?|refus\w*|locked|seized|immobiliz\w*|trapped|held fast|cannot move|can't move|unable to move|no movement|won't respond|unresponsive|does not respond|do not respond|cannot turn|unable to turn|cannot escape|unable to escape|holds? (?:you|the ship|the vessel) (?:in place|fast)|drag(?:s|ged)? (?:you|the ship|the vessel) back|overpower\w*|against (?:the|your) (?:engines?|thrust))\b/i;
         // A specific impediment to an actual attempt is a valid consequence.
-        return travel.test(lead)&&(/\b(?:away|retreat\w*|withdraw\w*|withdrew|flee|fled|escape\w*|depart\w*|evacuate\w*|distance|gap|separation|left|leave|revers\w*|disengag\w*|behind|out of range|out of reach)\b/i.test(lead)) || attempted.test(lead)&&barrier.test(lead);
+        const physical=/\b(?:you|your (?:ship|vessel|boat|feet|engines?)|the (?:ship|vessel|boat|courier))\b[^.!?\n]{0,85}\b(?:cross(?:ed|es)? (?:the )?(?:threshold|exit|boundary)|(?:head|headed|move|moved|sail|sailed|race|raced|run|ran|step|stepped|drive|drove|accelerat\w*) (?:out|outside|clear|away|down the road)|put(?:s)? (?:\w+ ){0,4}(?:distance|space) between|(?:left|leaves) [^.!?]{0,30} behind)\b/i;
+        return physical.test(lead)||travel.test(lead)&&(/\b(?:away|retreat\w*|withdraw\w*|withdrew|flee|fled|escape\w*|depart\w*|evacuate\w*|distance|gap|separation|left|leave|revers\w*|disengag\w*|behind|out of range|out of reach)\b/i.test(lead)) || attempted.test(lead)&&barrier.test(lead);
     },
     render(meta,tokens,retry=false,overrideBudget=null){
         const s=meta.state,c=meta.components, history=this.messages(meta.history,c.charToAct.id);
@@ -269,9 +277,10 @@ const StoryMemory = {
         // Explicit revision advice is transient, never a new player action.
         add('system','REVISE THIS RESPONSE ONLY',rewrite,Math.min(part(.22),1400),true);
         add('system','STORY INSTRUCTIONS (permanent premise; do not replay opening)',c.system_prompt,part(.17));
-        add('cast','ACTING CHARACTER',actor+'\n'+(s.evolved_characters?.[char.id]||char.description||''),part(.10));
-        add('system','DIRECTOR / EVENT', [meta.extra?.directive,c.customInstruction,c.event_master_prompt,meta.extra?.objective,meta.extra?.thoughts].filter(Boolean).join('\n'),part(.10));
-        add('history','LAST RESOLVED SCENE (PAST; continue AFTER this)',(narrating?this.externalPerspective(this.resolvedScene(priorAI?.content,Math.min(part(.28),retry?500:900))):this.resolvedScene(priorAI?.content,Math.min(part(.28),retry?500:900))),Math.min(part(.28),900));
+        if(typeof StoryQuality!=='undefined')add('system','CAUSAL STORY BEAT',StoryQuality.beat(history,meta.player?.id),Math.min(190,part(.10)));
+        add('cast','PLAYER IDENTITY AND ACTING CHARACTER',playerName+': '+this.clip(meta.player?.description||meta.player?.short_description||'',200)+'\n'+actor+'\n'+(s.evolved_characters?.[char.id]||char.description||''),part(.13));
+        add('system','DIRECTOR / EVENT', [meta.extra?.directive,c.customInstruction,decisive?'':c.event_master_prompt,meta.extra?.objective,meta.extra?.thoughts].filter(Boolean).join('\n'),part(.08));
+        add('history','LAST RESOLVED SCENE (PAST; continue AFTER this)',(narrating?this.externalPerspective((decisive?this.retreatScene(priorAI?.content,Math.min(part(.28),retry?500:900)):this.resolvedScene(priorAI?.content,Math.min(part(.28),retry?500:900)))):(decisive?this.retreatScene(priorAI?.content,Math.min(part(.28),retry?500:900)):this.resolvedScene(priorAI?.content,Math.min(part(.28),retry?500:900)))),Math.min(part(.28),900));
         // The user controls these long-term facts. Keep the full text in the save;
         // the model receives a balanced excerpt within its existing context budget.
         add('memory','PINNED PLOT FACTS (author supplied)',s.reader_pins,Math.min(part(.17),1800),true);
@@ -298,7 +307,7 @@ const StoryMemory = {
         add('memory','STORY MEMORY (chronological records)',[...chosen].sort((a,b)=>a[0]-b[0]).map(x=>x[1]).join('\n'),memoBudget);
         const timeline=(s.narrative_timeline||[]).slice(-8).join('\n'), rel=(s.relationship_matrix||[]).slice(-6).join('\n');
         const journal=typeof MobileAgents!=='undefined'?MobileAgents.journalContext(s):'';
-        add('context','SCENE / STATS / JOURNAL', [c.location_context,c.stats_context,journal,timeline,rel].filter(Boolean).join('\n'),part(.15));
+        add('context','SCENE / STATS / JOURNAL', [c.location_context,c.stats_context,journal,timeline,rel].filter(Boolean).join('\n'),part(.12));
         const triggered=(s.dynamic_entries||[]).filter(e=>e&&String(e.triggers||'').split(',').some(t=>t.trim()&&(action+' '+this.sceneTail(priorAI?.content,800)).toLowerCase().includes(t.trim().toLowerCase()))).map(e=>({title:e.title,content:e.content_fields?.[e.current_index||0]||e.content}));
         const dynamic=(meta.history||[]).filter(m=>m?.type==='lore_reveal'&&!m.isHidden&&(!m.exclusive_to_char_id||m.exclusive_to_char_id===char.id)).slice(-8).map(m=>({title:'Revealed lore',content:m.content}));
         const lore=[...(s.static_entries||[]),...triggered,...dynamic].filter(e=>e?.content).map((e,i)=>({e,i,score:[...this.words(e.title+' '+this.clip(e.content,1800))].filter(w=>q.has(w)).length+(dynamic.includes(e)||triggered.includes(e)?6:0)})).sort((a,b)=>b.score-a.score||a.i-b.i);
@@ -377,13 +386,13 @@ const StoryMemory = {
         const action=pending?this.clean(pending.content):'Continue from the current scene.';
         // Preserve the exact pending action, within the original request budget.
         // Do not resend thousands of characters of lore, rejected prose or instructions.
-        const scene=this.resolvedScene(prior?.content,500);
+        const scene=this.retreatRequested(action)?this.retreatScene(prior?.content,500):this.resolvedScene(prior?.content,500);
         const actor=c.charToAct.name||'Narrator',name=this.clip(meta.player?.name||'the player',80);
         const role=this.narrator(meta)?'Narrate in second person, as the world, not as '+name+'.':'Respond as '+actor+'.';
         const issue=meta.retryReason||'the draft did not answer the action';
         const facts=this.clip(s.reader_pins||'',220);
         const rule=this.actionDirective(action);
-        const prompt=role+' '+(rule?rule+' ':'')+'Write 2–4 short complete sentences. Start with the actual observable result of the action or a concrete obstacle. Do not recap or choose another action. Preserve established facts.\nPrevious scene: '+scene+(facts?'\nRelevant facts: '+facts:'')+'\nLatest player action: '+action+'\nAvoid this problem: '+issue+'.\nResult only:';
+        const prompt=role+' '+(rule?rule+' ':'')+'Write 2–4 short complete sentences. Start with the actual observable result of the action or a concrete obstacle. Do not recap or choose another action. Preserve established facts.\nPrevious scene: '+scene+(facts?'\nRelevant facts: '+facts:'')+'\nLatest player action: '+action+'\nAvoid this problem: '+issue+'.\n'+(this.retreatRequested(action)?'The first sentence MUST describe actual departure or a concrete established obstruction. No scanning, no renewed investigation, no description of the anomaly before this result.\n':'')+'Result only:';
         return {text:prompt,sections:{system:role,history:scene,anchor:action}};
     },
     validPrefix(text,meta){

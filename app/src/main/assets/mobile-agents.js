@@ -28,7 +28,8 @@ const MobileAgents = {
     contextOrigin(s){try{return new URL(s?.koboldcpp_url||'http://127.0.0.1:5001').origin;}catch{return '';}},
     setServerContext(s,n,source='allocated'){if(Number.isInteger(n)&&n>=1024&&n<=1048576)this.serverContexts.set(this.contextOrigin(s),{value:n,source,until:Date.now()+60000});},
     contextLimit(s){
-        const configured=Math.max(1024,Math.min(16384,Number(s?.koboldcpp_context_size)||4096));
+        const parsed=typeof StoryQuality!=='undefined'?StoryQuality.contextValue(s?.koboldcpp_context_size):Number(s?.koboldcpp_context_size);
+        const configured=Math.max(1024,Math.min(16384,parsed||4096));
         const known=this.serverContexts.get(this.contextOrigin(s));
         return known?.until>Date.now()&&known.value?Math.min(configured,known.value):Math.min(configured,4096);
     },
@@ -80,10 +81,20 @@ const MobileAgents = {
         const key=this.key(), agent=options.mobileAgent;
         if(this.priority(agent)<2)this.noteInteraction();
         return new Promise((resolve,reject)=>{
-            this.queue.push({api,prompt,json,signal,silent,options,key,agent,resolve,reject,queuedAt:this.clock()});
+            // Only the latest scene-specific optional work matters. Keep durable knowledge
+            // and journal jobs separate: dropping those could lose story facts.
+            if(['choices','visual','turnAnalysis'].includes(agent)){
+                for(let i=this.queue.length-1;i>=0;i--){
+                    const old=this.queue[i];if(old.key!==key||old.agent!==agent)continue;
+                    this.queue.splice(i,1);this.recordTiming(old,null,'cancelled',old.options);old.reject(new DOMException('Superseded by newer scene','AbortError'));
+                }
+            }
+            this.queue.push({api,prompt,json,signal,silent,options,key,agent,resolve,reject,queuedAt:this.clock(),scene:agent==='visual'||agent==='choices'?this.sceneKey():null});
             this.schedule();
         });
     },
+    sceneKey(){const s=this.state(),h=this.recentPublic(s?.chat_history,1),m=h[0];return m?String(m.id||m.timestamp||'')+':'+String(m.content||'').slice(-80):'';},
+    fresh(j){return this.current(j.key,j.agent)&&(j.scene===null||j.scene===undefined||j.scene===this.sceneKey());},
     scheduled:false,timer:null,
     schedule(delay=0) {
         if(this.busy||this.diagnosticLock)return;
@@ -99,7 +110,7 @@ const MobileAgents = {
         // Remove cancelled/stale queued callers, including disabled settings.
         const abort=()=>new DOMException('Request cancelled','AbortError');
         for(let i=this.queue.length-1;i>=0;i--){
-            const j=this.queue[i];if(j.signal?.aborted||!this.current(j.key,j.agent)){
+            const j=this.queue[i];if(j.signal?.aborted||!this.fresh(j)){
                 this.queue.splice(i,1);this.recordTiming(j,null,'cancelled',j.options);j.reject(abort());
             }
         }
@@ -113,7 +124,7 @@ const MobileAgents = {
         const active={job:j,controller,preempted:false};this.active=active;
         const propagate=()=>controller.abort();if(j.signal?.aborted)controller.abort();else j.signal?.addEventListener('abort',propagate,{once:true});
         try {
-            const budgets={casting:96,turnAnalysis:320,stats:768,journal:256,knowledge:320,persona:320,choices:192,text:256,event:192,eventManual:192,visual:192,visualManual:192,director:256};
+            const budgets={casting:96,turnAnalysis:320,stats:768,journal:256,knowledge:320,persona:320,choices:192,text:256,event:192,eventManual:192,visual:192,visualManual:192,director:256,map:384,mapNpc:320,mapDetail:384};
             opts={...j.options,mobileSerialized:true};
             if(j.agent&&budgets[j.agent]){
                 opts.max_tokens=opts.max_tokens||budgets[j.agent];
@@ -122,10 +133,10 @@ const MobileAgents = {
                 opts.skipCharacterStops=true;
             }
             const result=await j.api.callAI(j.prompt,j.json,controller.signal,j.silent,opts);
-            if(controller.signal.aborted||!this.current(j.key,j.agent))throw abort();
+            if(controller.signal.aborted||!this.fresh(j))throw abort();
             this.recordTiming(j,started,'success',opts,result);j.resolve(result);
         }catch(e){
-            if(active.preempted&&!j.signal?.aborted&&this.current(j.key,j.agent)){
+            if(active.preempted&&!j.signal?.aborted&&this.fresh(j)){
                 // Pause rather than lose the optional update. Return it to the
                 // idle queue after the interactive turn (single active request).
                 this.recordTiming(j,started,'deferred',opts);this.deferredCount++;

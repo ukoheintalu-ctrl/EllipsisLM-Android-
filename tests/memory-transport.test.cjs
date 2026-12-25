@@ -8,8 +8,8 @@ if(req.url==='/api/extra/tokencount'){tokenChecks++;res.setHeader('content-type'
 assert.equal(req.url,'/v1/chat/completions');chatCalls++;seen.push(p);const text=p.messages[0].content;
 assert(text.includes(action));
 assert(!text.includes('PRIVATE SECRET'));
-if(phase==='retreat-wrong'){phase='retreat-good';assert(text.includes('earlier invitation to investigate is obsolete'));return sse(res,'The signal intensifies. You’ve just initiated another scan of the cavern. Your sensors register a shimmering glow.');}
-if(phase==='retreat-good'){assert(text.includes('Avoid this problem:'));assert(text.includes('actual movement away'));return sse(res,'You run away from the cavern. Its light recedes behind you. The tunnel opens onto a clear road.');}
+if(phase==='retreat-wrong'){phase='retreat-good';assert(text.includes('The decision is to LEAVE, not investigate'));return sse(res,'The signal intensifies. You’ve just initiated another scan of the cavern. Your sensors register a shimmering glow.');}
+if(phase==='retreat-good'){assert(text.includes('Avoid this problem:'));assert(text.includes('actual departure'));return sse(res,'You run away from the cavern. Its light recedes behind you. The tunnel opens onto a clear road.');}
 if(phase==='retreat-refused')return sse(res,'The signal stirs. The glow expands inside the cave. You focus on the blinking display.');
 if(phase==='repeat') {phase='new';return sse(res,old)}
 if(phase==='new'){assert(text.includes('Avoid this problem:'));assert(text.length<2000);return sse(res,'The brass key turns. The iron gate swings inward, revealing a staircase.');}
