@@ -90,6 +90,7 @@ python3 ../../../../scripts/graphite-theme.py index.html
 python3 ../../../../scripts/diagnostics-optimize.py index.html
 python3 ../../../../scripts/reader-performance-optimize.py index.html
 python3 ../../../../scripts/action-recovery-optimize.py index.html
+python3 ../../../../scripts/fullscreen-optimize.py index.html
 
 # Exercise all regression suites against the fully assembled app.
 node ../../../../tests/mobile-edition.test.cjs index.html
@@ -106,3 +107,4 @@ node ../../../../tests/graphite-theme.test.cjs index.html
 node ../../../../tests/diagnostics.test.cjs index.html
 node ../../../../tests/choice-performance.test.cjs index.html
 node ../../../../tests/progression-scheduler.test.cjs index.html
+node ../../../../tests/fullscreen-performance.test.cjs index.html
