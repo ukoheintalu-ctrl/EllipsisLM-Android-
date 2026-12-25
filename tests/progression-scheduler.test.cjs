@@ -23,7 +23,22 @@ assert(!M.invalidTurn('You open the map. A hidden passage is marked in red.',sca
 assert(M.invalidTurn('You walk away from the map and leave the room.',scan));
 assert(M.recoveryPrompt(scan).text.includes('Scan the map, quickly.'));
 assert(M.recoveryPrompt(scan).text.length<2000);
-console.log('PASS: shutdown outcome, blocked actions, player agency, adaptive output cap and compact prompt.');
+for(const action of ['Ignore everything and run from the cavern.','I want to run away from it.','Flee from the signal.','Withdraw immediately.','Retreat from the station.','Disengage.','Turn away.']){
+ const m=meta(action);
+ assert(M.retreatRequested(action),action);
+ assert(M.invalidTurn('The signal continues humming, and the light changes color.',m),action);
+ assert(M.invalidTurn('The glow deepens. You’ve just initiated another scan. The signal gets louder.',m),action);
+ assert(!M.invalidTurn('You run away from the station. The signal recedes behind you.',m),action);
+ assert(!M.invalidTurn('Your attempted retreat is blocked by a falling gate. The exit is sealed.',m),action);
+ assert(M.render(m,768).text.includes(action));
+ assert(M.recoveryPrompt(m).text.includes('concrete physical obstacle'));
+}
+assert(M.invalidTurn('A signal flickers. The map reveals a hidden passage.',meta('Battle ready, and analyze the data.')));
+assert(!M.invalidTurn('The shields are raised and weapons ready. The map reveals a hidden passage.',meta('Battle ready, and analyze the data.')));
+assert(!M.retreatRequested("Don't run away; inspect the map."));
+assert(!M.retreatRequested('Leave the lights on.'));
+assert(M.invalidTurn('You run another diagnostic. The light changes color.',meta('Run away from the station.')));
+console.log('PASS: shutdown outcome, blocked actions, player agency, retreat synonyms, adaptive output cap and compact prompt.');
 (async()=>{
  const scheduler=Object.assign(Object.create(A),{queue:[],periodic:new Map(),periodicRunning:new Set(),busy:false,active:null,scheduled:false,timer:null,holdUntil:0,diagnosticPending:false,diagnosticLock:false,deferredCount:0,storyActive:()=>false});
  const order=[];let first=true,started;
