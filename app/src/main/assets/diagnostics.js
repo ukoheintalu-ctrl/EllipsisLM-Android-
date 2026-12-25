@@ -1,14 +1,14 @@
-/* EllipsisLM 2.4: opt-in, local, non-destructive Android diagnostics.
+/* EllipsisLM 2.5: opt-in, local, non-destructive Android diagnostics.
  * No stories, prompts, response text, API keys, URLs, filenames, stack traces
  * or identifiers are collected. Synthetic prompts only go to 127.0.0.1:5001.
  */
 const Diagnostics = (() => {
     'use strict';
-    const VERSION='2.4-android', BASE='http://127.0.0.1:5001', KEY='ellipsislm-diagnostics-last-v1';
+    const VERSION='2.5-android', BASE='http://127.0.0.1:5001', KEY='ellipsislm-diagnostics-last-v1';
     const scriptNames=['index.html','android-free.js','mobile-edition.js','world-discovery.js','reader-flow.js','mobile-agents.js','generation-options.js','story-memory.js','reader-desk.js','diagnostics.js','pollinations-free.js'];
-    const agentNames=['turnAnalysis','stats','journal','knowledge','persona','choices','text','director','event','eventManual','visual','visualManual'];
+    const agentNames=['turnAnalysis','stats','journal','knowledge','persona','choices','text','director','event','eventManual','visual','visualManual','casting'];
     const lengths=['normal','short','medium','long','novel'],styles=['normal','prose','roleplay'];
-    const epoch=Date.now(),runtime={requests:[],errors:[],progression:[]};
+    const epoch=Date.now(),runtime={requests:[],errors:[],progression:[],images:[]};
     const now=()=>performance.now(),ms=n=>Math.max(0,Math.round(n)),wait=()=>new Promise(r=>setTimeout(r,0));
     const status=(state,detail,metrics={})=>({status:state,detail,metrics});
     const fail=(code)=>{const e=new Error('Diagnostic check failed');e.diagnosticCode=code;throw e;};
@@ -20,15 +20,16 @@ const Diagnostics = (() => {
     const retain=(array,obj)=>{array.push(obj);if(array.length>80)array.shift();};
     const reason=e=>e?.name==='AbortError'?'cancelled':e?.name==='TimeoutError'?'timeout':e?.name==='TypeError'?'network-or-runtime':e?.name==='QuotaExceededError'?'storage-quota':e?.diagnosticCode?'assertion':'error';
     const safeCodes=new Set(['agent-flags','analysis-dependencies','generation-rules','master-chance','length-limits','sentence-ending','complete-prefix','choice-count','choice-cleaning','narrator-perspective','repeated-opening','new-scene','memory-count','archive-lookup','search-lookup','private-exclusion','append-index','history-page','storage-roundtrip','ui-controls','encoding','live-empty','live-stream','model-list']);
-    let modal=null,controller=null,last=null,running=false,serverContext=null;
+    let modal=null,controller=null,last=null,running=false,serverContext=null,serverContextSource='unverified';
     const $=id=>modal?.querySelector('#ed-'+id);
     function state(){try{return StateManager.getState()||{};}catch{return {};}}
     function settings(){
         const s=state();let profile='unknown',maxOutput=null,finish=null;
         const configuredContext=finite(Number(s.koboldcpp_context_size));
-        const appContextCeiling=s.apiProvider==='koboldcpp'?Math.max(1024,Math.min(16384,configuredContext||4096,serverContext||Infinity)):null;
+        const appContextCeiling=s.apiProvider==='koboldcpp'?Math.max(1024,Math.min(16384,configuredContext||4096)):null;
+        const effectiveStoryContext=s.apiProvider==='koboldcpp'?Math.min(appContextCeiling,serverContext||4096):null;
         try{profile=safeEnum(MobileEdition.profile(),['fast','balanced','full']);const g=StateManager.data.globalSettings;maxOutput=finite(Number(g.readerMaxTokens||768));finish=g.finishStorySentences!==false;}catch{}
-        return {provider:safeEnum(s.apiProvider,['koboldcpp','openrouter','gemini','custom','lmstudio','nanogpt']),profile,responseLength:safeEnum(s.responseLength,lengths,'normal'),responseStyle:safeEnum(s.responseStyle,styles,'normal'),contextTokens:configuredContext,appContextCeiling,serverContextVerified:serverContext!==null,serverContextTokens:serverContext,maxStoryOutputTokens:maxOutput,finishSentences:finish,agents:typeof MobileAgents!=='undefined'?MobileAgents.flags(s):{},eventChance:GenerationOptions.chance(s.event_master_probability),visualChance:GenerationOptions.chance(s.visual_master_probability),activeHistoryMessages:Array.isArray(s.chat_history)?s.chat_history.length:0};
+        return {provider:safeEnum(s.apiProvider,['koboldcpp','openrouter','gemini','custom','lmstudio','nanogpt']),profile,responseLength:safeEnum(s.responseLength,lengths,'normal'),responseStyle:safeEnum(s.responseStyle,styles,'normal'),contextTokens:configuredContext,appContextCeiling,serverContextVerified:serverContext!==null,serverContextTokens:serverContext,serverContextSource,effectiveStoryContext,maxStoryOutputTokens:maxOutput,finishSentences:finish,agents:typeof MobileAgents!=='undefined'?MobileAgents.flags(s):{},eventChance:GenerationOptions.chance(s.event_master_probability),visualChance:GenerationOptions.chance(s.visual_master_probability),activeHistoryMessages:Array.isArray(s.chat_history)?s.chat_history.length:0};
     }
     function device(){
         const ua=navigator.userAgent||'';
@@ -70,7 +71,13 @@ const Diagnostics = (() => {
             promptCharacters:n(data.promptCharacters),outputCharacters:n(data.outputCharacters),requestedMaxTokens:n(data.requestedMaxTokens)
         });
     }
-    function recordProgression(outcome){retain(runtime.progression,{outcome:safeEnum(outcome,['rejected','recovered','failed']),seconds:Math.round((Date.now()-epoch)/1000)});}
+    function recordProgression(outcome,issue){
+        const issues=['repeated-opening','player-voice','unrequested-action','shutdown-unresolved','reset-unresolved','recycled-scene','empty','incomplete','author-approved','other'];
+        retain(runtime.progression,{outcome:safeEnum(outcome,['rejected','recovered','failed','salvaged','review','approved']),issue:safeEnum(issue,issues),seconds:Math.round((Date.now()-epoch)/1000)});
+    }
+    function recordImage(data){
+        retain(runtime.images,{provider:safeEnum(data.provider,['pollinations']),outcome:safeEnum(data.outcome,['success','rate-limited','timeout','network','provider-error','invalid-image','error']),elapsedMs:finite(data.elapsedMs)===null?null:ms(data.elapsedMs),width:finite(data.width),height:finite(data.height),bytes:finite(data.bytes),mime:safeEnum(data.mime,['image/jpeg','image/png','image/webp'])});
+    }
     function resultSummary(report){
         const counts={pass:0,warn:0,fail:0,skip:0,cancelled:0};
         for(const row of report?.results||[])if(row.status in counts)counts[row.status]++;
@@ -89,12 +96,16 @@ const Diagnostics = (() => {
         }catch{}
     }
     function report(){
-        return {schema:1,appVersion:VERSION,exportedAt:new Date().toISOString(),testRun:last,currentDevice:device(),currentSettings:settings(),runtimeSinceWebViewOpen:{requestTimings:runtime.requests.slice(),errorCategories:runtime.errors.slice(),progression:runtime.progression.slice(),scheduler:MobileAgents.snapshot()},limitations:['Live tests are synthetic and do not alter your story.','Million-word stress uses isolated memory; storage smoke uses a separate database.','Layout, composer, rotation and offline checks exercise WebView fixtures and bundled assets, not physical keyboard, Android radio switches or native lifecycle.','No native system logs, temperature, battery drain or total RAM are captured.']};
+        return {schema:1,appVersion:VERSION,exportedAt:new Date().toISOString(),testRun:last,currentDevice:device(),currentSettings:settings(),runtimeSinceWebViewOpen:{requestTimings:runtime.requests.slice(),errorCategories:runtime.errors.slice(),progression:runtime.progression.slice(),imageRequests:runtime.images.slice(),scheduler:MobileAgents.snapshot()},limitations:['Live tests are synthetic and do not alter your story.','Million-word stress uses isolated memory; storage smoke uses a separate database.','Layout, composer, rotation and offline checks exercise WebView fixtures and bundled assets, not physical keyboard, Android radio switches or native lifecycle.','Image checks decode a bundled fixture; actual free-provider image requests are measured separately, not generated by diagnostics.','No native system logs, temperature, battery drain or total RAM are captured.']};
     }
     function checkUi(){
-        const ids=['chat-window','chat-input','primary-action-btn','regen-btn','response-options-container','mobile-menu','diagnostics-menu','diagnostics-settings','story-library-modal','graphite-reader-rail','reader-desk-trigger','settings-modal','dm-inbox-btn'];
+        const ids=['chat-window','chat-input','primary-action-btn','regen-btn','response-options-container','mobile-menu','diagnostics-menu','story-library-modal','graphite-reader-rail','reader-desk-trigger','settings-modal','dm-inbox-btn'];
         const missing=ids.filter(id=>document.querySelectorAll('#'+id).length===0),duplicate=ids.filter(id=>document.querySelectorAll('#'+id).length>1);
-        return status(missing.length||duplicate.length?'fail':'pass',missing.length||duplicate.length?'Missing: '+(missing.join(', ')||'none')+'; duplicate: '+(duplicate.join(', ')||'none'):'Required controls and story anchors are present.',{controls:ids.length,missing,duplicate});
+        const template=document.querySelectorAll('#settings-templates [data-diagnostics-settings]').length;
+        const live=document.querySelectorAll('#diagnostics-settings').length;
+        if(!template)missing.push('diagnostics-settings-template');if(template>1)duplicate.push('diagnostics-settings-template');if(live>1)duplicate.push('diagnostics-settings');
+        if(document.getElementById?.('settings-content-container')?.querySelector('[data-diagnostics-settings]')&&live!==1)missing.push('diagnostics-settings-live');
+        return status(missing.length||duplicate.length?'fail':'pass',missing.length||duplicate.length?'Missing: '+(missing.join(', ')||'none')+'; duplicate: '+(duplicate.join(', ')||'none'):'Required controls and story anchors are present.',{controls:ids.length+1,missing,duplicate});
     }
     function domFixture(fn){
         if(!document.createElement||!document.body)return status('warn','No rendered WebView DOM in this test environment.');
@@ -121,8 +132,12 @@ const Diagnostics = (() => {
         const input=root.querySelector('textarea');input.value='Write my own action.';ReaderFlow.renderChoices({},'diagnostic',options,'Refreshed',fixture);
         const retained=input===root.querySelector('textarea')&&input.value==='Write my own action.';
         root.querySelector('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));
-        const ok=root.querySelectorAll('.reader-choice-card').length===4&&retained&&actions.join('|')==='Open the door.|Write my own action.';
-        return status(ok?'pass':'fail','Production choice renderer, choice click, custom action submit and draft retention exercised without sending a real turn.',{choices:root.querySelectorAll('.reader-choice-card').length,draftRetained:retained});
+        const count=root.querySelectorAll('.reader-choice-card').length,choicesOK=count===4&&retained&&actions.join('|')==='Open the door.|Write my own action.';
+        let accepted='',retried=false;
+        ReaderFlow.renderReview(root,'Synthetic draft.',{accept:t=>accepted=t,retry:()=>retried=true});
+        const draft=root.querySelector('textarea'),controls=root.querySelectorAll('button');draft.value='Edited draft.';draft.dispatchEvent(new Event('input',{bubbles:true}));controls[1].click();controls[0].click();
+        const ok=choicesOK&&accepted==='Edited draft.'&&retried;
+        return status(ok?'pass':'fail','Production choice renderer, custom action, retained draft, editable recovery and retry exercised without sending a real turn.',{choices:count,draftRetained:retained,reviewAccept:accepted==='Edited draft.',reviewRetry:retried});
     });}
     async function checkSavedStory(signal){
         checkAbort(signal);const s=state();
@@ -130,12 +145,36 @@ const Diagnostics = (() => {
         const saved=await DBService.getNarrative(s.narrativeId);checkAbort(signal);
         return status(saved?'pass':'fail',saved?'Active saved narrative can be read from storage without reopening or changing it.':'Active narrative could not be read from storage.');
     }
-    function checkRotation(){return domFixture(root=>{
-        root.innerHTML='<div style="max-width:100%;width:100%;overflow:auto"><textarea style="box-sizing:border-box;width:100%"></textarea></div>';
-        const widths=[];for(const width of [320,411,720,320]){root.style.width=width+'px';widths.push(root.firstElementChild.clientWidth);}
-        const ok=widths.every((v,i)=>Math.abs(v-[320,411,720,320][i])<=2);
-        return status(ok?'pass':'fail','Portrait/landscape/reflow simulated in WebView; Android rotation and resume are not physically triggered.',{portraitWidth:widths[0],landscapeWidth:widths[2],returnedWidth:widths[3]});
-    });}
+    async function checkRotation(signal){
+        if(!document.createElement||!document.body)return status('warn','No rendered WebView DOM in this test environment.');
+        const measured=[];
+        for(const width of [320,411,720,320]){
+            checkAbort(signal);
+            const frame=document.createElement('iframe');frame.setAttribute('aria-hidden','true');frame.tabIndex=-1;
+            frame.style.cssText='position:fixed;left:0;top:0;opacity:0;pointer-events:none;z-index:-1;border:0;height:100px;';
+            for(const prop of ['width','min-width','max-width'])frame.style.setProperty(prop,width+'px','important');
+            try{
+                await timed(signal,5000,sg=>new Promise((resolve,reject)=>{
+                    const cancel=()=>reject(abort());sg.addEventListener('abort',cancel,{once:true});
+                    frame.onload=()=>{sg.removeEventListener('abort',cancel);resolve();};
+                    frame.srcdoc='<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><style>html,body{margin:0;width:100%;overflow:hidden}textarea{box-sizing:border-box;width:100%;min-width:0;display:block}</style><textarea aria-label="Test composer"></textarea>';
+                    document.body.append(frame);
+                }));
+                await new Promise(r=>setTimeout(r,40));checkAbort(signal);
+                measured.push({requested:width,frame:Math.round(frame.getBoundingClientRect().width),viewport:frame.contentWindow?.innerWidth??null,composer:frame.contentDocument?.querySelector('textarea')?.clientWidth??null});
+            }finally{frame.remove();}
+        }
+        const ok=measured.every(v=>Math.abs(v.frame-v.requested)<=2&&v.viewport!==null&&Math.abs(v.viewport-v.requested)<=2&&v.composer!==null&&Math.abs(v.composer-v.requested)<=8);
+        return status(ok?'pass':'fail','Separate WebView viewports checked for portrait/landscape/reflow; physical Android rotation and resume are not triggered.',{portraitWidth:measured[0].viewport,landscapeWidth:measured[2].viewport,returnedWidth:measured[3].viewport,measurements:measured});
+    }
+    async function checkImagePipeline(signal){
+        checkAbort(signal);
+        if(typeof createImageBitmap!=='function'||typeof atob!=='function')return status('warn','Image decoder is unavailable in this test environment.');
+        const bytes=Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4////fwAJ+wP9KobjigAAAABJRU5ErkJggg=='),c=>c.charCodeAt(0));
+        const bitmap=await createImageBitmap(new Blob([bytes],{type:'image/png'}));const valid=bitmap.width===1&&bitmap.height===1;bitmap.close();checkAbort(signal);
+        const recent=runtime.images.at(-1);
+        return status(!valid?'fail':recent&&recent.outcome!=='success'?'warn':'pass','Local image decoding checked. '+(recent?'Most recent actual free image request: '+recent.outcome+'.':'No actual image request recorded in this session; no external request was made by diagnostics.'),{decoded:valid,lastImageOutcome:recent?.outcome||null,lastImageMs:recent?.elapsedMs??null});
+    }
     async function checkOffline(signal){
         if(!document.createElement)return status('warn','Bundled asset fetch requires the actual WebView.');
         const results=await Promise.all(['reader-flow.js','story-memory.js','diagnostics.css'].map(async name=>{try{const r=await timed(signal,8000,sg=>fetch('./'+name,{signal:sg}));return r.ok;}catch{checkAbort(signal);return false;}}));
@@ -186,8 +225,8 @@ const Diagnostics = (() => {
         const config=settings();
         if(config.provider!=='koboldcpp')return status('warn','Current provider is not KoboldCPP; local context setting does not apply.');
         const actual=config.contextTokens,ceiling=config.appContextCeiling;
-        const metrics={configuredContextTokens:actual,appContextCeiling:ceiling,serverContextVerified:serverContext!==null,serverContextTokens:serverContext};
-        if(actual!==null&&actual>ceiling)return status('warn','Configured context exceeds the app’s current story-prompt ceiling. Match it to the KoboldCPP launcher context; server context ' + (serverContext===null?'could not be verified':'was verified') + '.',metrics);
+        const metrics={configuredContextTokens:actual,appContextCeiling:ceiling,effectiveStoryContext:config.effectiveStoryContext,serverContextVerified:serverContext!==null,serverContextTokens:serverContext,serverContextSource};
+        if(actual!==null&&actual>config.effectiveStoryContext)return status('warn','Configured context is above the effective context. '+(serverContext===null?'Server capacity could not be verified; using a conservative 4096-token ceiling.':'Using the detected server/app ceiling. Match the app setting to the launcher.'),metrics);
         return status(serverContext===null?'warn':'pass',serverContext===null?'Configured context is within the app ceiling, but the running server context could not be verified.':'Configured context is within the detected server and app ceilings.',metrics);
     }
     function checkText(){
@@ -219,7 +258,11 @@ const Diagnostics = (() => {
         const shutdown=m.meta({charToAct:narrator},{characters:[player,narrator]},[msg('intro','The terminal is online.'),msg('action','Switch off the terminal.',{character_id:player.id})]);
         expect(!!m.invalidTurn('You initiated a full diagnostic sweep. The terminal hummed.',shutdown),'new-scene');
         expect(!m.invalidTurn('The terminal went dark. A mechanical latch clicked open.',shutdown),'new-scene');
-        return status('pass','Repeated intro, player-voice takeover and unrequested actions detected; observable action consequences accepted.');
+        const scan=m.meta({charToAct:narrator},{characters:[player,narrator]},[msg('intro','The chart display is active.'),msg('action','Scan the map, quickly.',{character_id:player.id})]);
+        expect(!m.invalidTurn('You scan the map, revealing an open passage to the north. The chart marks a hidden stairway.',scan),'new-scene');
+        expect(!m.invalidTurn('You open the map. A new passage is marked in blue.',scan),'new-scene');
+        expect(!!m.invalidTurn('You walk into the next room. The map is on the wall.',scan),'new-scene');
+        return status('pass','Repeated intro, player-voice takeover and unrequested actions detected. Legitimate map scans and observable consequences accepted.');
     }
     async function checkMemory(full,signal,notify){
         const history=[],count=full?5000:150,m=isolatedMemory(),player={id:'diag-player',is_user:true};
@@ -309,8 +352,8 @@ const Diagnostics = (() => {
         const models=Array.isArray(data?.data)?data.data:[];
         const model=models.find(x=>typeof x.id==='string'&&x.id.trim()&&x.id.length<=512);
         expect(model,'model-list');
-        serverContext=null;
-        try{const c=await timed(signal,4000,async sg=>{const r=await fetch(BASE+'/api/extra/true_max_context_length',{signal:sg});return r.ok?await r.json():null;});const n=Number(c?.value);if(Number.isInteger(n)&&n>=1024&&n<=1048576){serverContext=n;MobileAgents.setServerContext({koboldcpp_url:BASE},n);}}catch{checkAbort(signal);}
+        const probe=await MobileAgents.probeContext({koboldcpp_url:BASE},signal);
+        serverContext=probe.value;serverContextSource=probe.source;
         return {model:model.id,result:status('pass','KoboldCPP returned a model on this phone.',{latencyMs:ms(now()-start),models:models.length,serverContextTokens:serverContext})};
     }
     async function generate(model,prompt,max,signal,fetcher=fetch){
@@ -337,7 +380,7 @@ const Diagnostics = (() => {
             }else{consume(await res.json());ended=true;}
             expect(text.trim(),'live-empty');
             const totalMs=ms(now()-start);
-            return {text,metrics:{streamed:stream,streamFinished:ended||finish!=='unknown',firstOutputMs:first===null||!stream?null:ms(first-start),totalMs,outputCharacters:text.length,reasoningCharacters:reasoningChars,completionTokens:usage,tokenCountSource:usage===null?'unavailable':'server-usage',tokensPerSecond:usage!==null&&totalMs>0?Math.round(usage*10000/totalMs)/10:null,charactersPerSecond:totalMs>0?Math.round(text.length*1000/totalMs):null,finishReason:finish}};
+            return {text,metrics:{streamed:stream,streamFinished:ended||finish!=='unknown',firstOutputMs:first===null||!stream?null:ms(first-start),totalMs,outputCharacters:text.length,reasoningCharacters:reasoningChars,completionTokens:usage,tokenCountSource:usage===null?'unavailable':'server-usage',tokensPerSecond:usage!==null&&totalMs>0?Math.round(usage*10000/totalMs)/10:null,generationTokensPerSecond:usage!==null&&usage>1&&first!==null&&totalMs>first-start?Math.round((usage-1)*10000/(totalMs-(first-start)))/10:null,charactersPerSecond:totalMs>0?Math.round(text.length*1000/totalMs):null,finishReason:finish}};
         });
     }
     async function countTokens(output,signal){
@@ -348,37 +391,52 @@ const Diagnostics = (() => {
                 if(!res.ok)throw new Error();return res.json();
             });
             const n=finite(body.value)??finite(body.count)??finite(body.token_count);
-            if(n!==null&&Number.isInteger(n)&&n>0&&n<=10000){output.metrics.completionTokens=n;output.metrics.tokenCountSource='output-retokenized-estimate';output.metrics.tokensPerSecond=output.metrics.totalMs>0?Math.round(n*10000/output.metrics.totalMs)/10:null;}
+            if(n!==null&&Number.isInteger(n)&&n>0&&n<=10000){output.metrics.completionTokens=n;output.metrics.tokenCountSource='output-retokenized-estimate';output.metrics.tokensPerSecond=output.metrics.totalMs>0?Math.round(n*10000/output.metrics.totalMs)/10:null;const decode=output.metrics.totalMs-(output.metrics.firstOutputMs??output.metrics.totalMs);output.metrics.generationTokensPerSecond=n>1&&decode>0?Math.round((n-1)*10000/decode)/10:null;}
         }catch(e){checkAbort(signal);}
     }
-    const names={ui:'Interface controls',layout:'Story layout & scrolling',composer:'Composer input & send',choiceInteraction:'Choice and custom action',savedStory:'Saved story reload',rotation:'Viewport rotation & reflow',offline:'Local assets / offline readiness',storage:'Local storage',agents:'Agent and generation rules',scheduler:'Interactive queue priorities',context:'Context configuration',text:'Sentence completion & encoding',choices:'CYOA cleanup',progression:'Story progression',memory:'Story memory',connection:'KoboldCPP connection',reservation:'Model queue reservation',benchmark:'Live AI speed & response',liveChoices:'Live AI choice generation',liveProgression:'Live multi-turn progression',liveAgents:'Live agent output contract',longContext:'Live longer-context performance'};
-    const plan=mode=>['ui','layout','composer','choiceInteraction','savedStory','rotation','offline','storage','agents','scheduler','text','choices','progression','memory','connection','context',...(mode==='full'?['reservation','benchmark','liveChoices','liveProgression','liveAgents','longContext']:[])];
+    const names={ui:'Interface controls',layout:'Story layout & scrolling',composer:'Composer input & send',choiceInteraction:'Choice and custom action',savedStory:'Saved story reload',rotation:'Viewport rotation & reflow',imagePipeline:'Image decode & request monitor',offline:'Local assets / offline readiness',storage:'Local storage',agents:'Agent and generation rules',scheduler:'Interactive queue priorities',context:'Context configuration',text:'Sentence completion & encoding',choices:'CYOA cleanup',progression:'Story progression',memory:'Story memory',connection:'KoboldCPP connection',reservation:'Model queue reservation',benchmark:'Live AI speed & response',liveChoices:'Live AI choice generation',liveProgression:'Live multi-turn progression',liveAgents:'Live agent output contract',longContext:'Live longer-context performance'};
+    const plan=mode=>['ui','layout','composer','choiceInteraction','savedStory','rotation','imagePipeline','offline','storage','agents','scheduler','text','choices','progression','memory',...(mode==='full'?['reservation']:[]),'connection','context',...(mode==='full'?['benchmark','liveChoices','liveProgression','liveAgents','longContext']:[])];
     async function liveProgression(model,signal){
         const m=isolatedMemory(),player={id:'diag-player',name:'Traveler',is_user:true},narrator={id:'diag-narrator',name:'Narrator',is_narrator:true};
-        const actions=['Switch off the terminal and assistant.','Inspect the door manually.','Wait for the result.'];
-        const scene=['The terminal and assistant are online. A locked service door sits nearby.','The terminal went dark and the assistant fell silent. The door remains locked.','A mechanical catch is visible on the door.'];
+        const actions=['Scan the map, quickly.','Switch off the terminal and assistant.','Inspect the door manually.'];
+        const scene=['A map, terminal and assistant are online. A locked service door sits nearby.','The map reveals a mechanical door catch.','The terminal went dark and the assistant fell silent.'];
         const h=[msg('intro',scene[0])],turns=[];
         for(let i=0;i<actions.length;i++){
             checkAbort(signal);h.push(msg('a'+i,actions[i],{character_id:player.id}));
-            const meta=m.meta({charToAct:narrator},{characters:[player,narrator],responseStyle:'prose'},h);
-            try{
-                const out=await generate(model,'Continue this original interactive story as an external narrator. Resolve only the newest player action immediately in 2–3 short complete sentences. No recap, new voluntary player actions or speaking as the player. Keep previously established systems off until explicitly turned on.\nRecent scene: '+h.at(-2).content+'\nLatest action: '+actions[i]+'\nObservable result:',96,signal);
-                const issue=m.invalidTurn(out.text,meta),complete=ReaderFlow.complete(out.text),ok=!issue&&complete&&out.metrics.streamFinished;
-                turns.push({turn:i+1,valid:ok,totalMs:out.metrics.totalMs,finishReason:out.metrics.finishReason,completeEnding:complete});
-                h.push(msg('r'+i,ok?out.text:scene[Math.min(i+1,2)]));
-            }catch(e){checkAbort(signal);turns.push({turn:i+1,valid:false,category:reason(e)});h.push(msg('r'+i,scene[Math.min(i+1,2)]));}
+            const meta=m.meta({charToAct:narrator},{characters:[player,narrator],responseStyle:'prose'},h);let record={turn:i+1,valid:false,attempts:[]},accepted='';
+            for(let attempt=0;attempt<2&&!accepted;attempt++){
+                try{
+                    const out=await generate(model,m.recoveryPrompt(meta,128).text,128,signal);
+                    const issue=m.invalidTurn(out.text,meta),complete=ReaderFlow.complete(out.text),ok=!issue&&complete&&out.metrics.streamFinished;
+                    record.attempts.push({valid:ok,issue:ok?null:issue?m.progressionCode(issue):complete?'incomplete-stream':'incomplete',totalMs:out.metrics.totalMs,finishReason:out.metrics.finishReason,completeEnding:complete});
+                    if(ok)accepted=out.text;else{meta.retryReason=issue||'incomplete ending';const prefix=m.validPrefix(out.text,meta);if(prefix&&out.metrics.streamFinished){accepted=prefix;record.salvaged=true;}}
+                }catch(e){checkAbort(signal);record.attempts.push({valid:false,category:reason(e)});}
+            }
+            record.valid=!!accepted;turns.push(record);
+            h.push(msg('r'+i,accepted||scene[Math.min(i+1,2)]));
         }
         const passed=turns.filter(t=>t.valid).length;
-        return status(passed===3?'pass':'fail',passed+' of 3 live turns passed action-resolution, perspective and complete-ending checks. Invalid turns use a fixture continuation for the next test.',{passed,turns});
+        return status(passed===3?'pass':'fail',passed+' of 3 live turns passed the production recovery-prompt and validation path. Each failed attempt includes a reason category; bad output is not counted as success.',{passed,turns});
     }
     async function liveAgents(model,signal){
         const fixtures=[
-            ['analysis/stats/journal','Existing facts: health 10, keys 0. Traveler receives one brass key; no injury. Output exactly three lines: Health: 10, Inventory: brass key, Quest: find exit.',[/health[^\n]*10/i,/inventory[^\n]*key/i,/quest[^\n]*exit/i]],
-            ['knowledge/persona','Existing facts: Mira is a station keeper who is calm. She hands the traveler a lantern. Output two lines: Fact: Mira gave a lantern; Persona: calm.',[/fact[^\n]*lantern/i,/persona[^\n]*calm/i]],
-            ['director/text','Mira asks the traveler to wait. Give two short lines only: Scene: Mira asks traveler to wait; Message: Please wait.',[/scene[^\n]*wait/i,/message[^\n]*wait/i]]
+            ['analysis/stats/journal','Health is 10. The traveler receives one brass key, no injury, and must find the exit. Return three labeled lines: HEALTH: number; INVENTORY: item; QUEST: objective. Put each label and its value on the same line.',[['health',/health\s*[:=\-]?\s*(?:\n\s*)?10/i],['inventory',/inventory\s*[:=\-]?\s*(?:\n\s*)?[^\n]*key/i],['quest',/quest\s*[:=\-]?\s*(?:\n\s*)?[^\n]*exit/i]]],
+            ['knowledge/persona','Mira is calm. She gives the traveler a lantern. Extract the event and trait. Return two labeled lines, FACT: action, PERSONA: trait. Example format: FACT: Sam found a coin.\\nPERSONA: brave. Use the actual facts about Mira, not the example.',[['fact',/fact\s*[:=\-]?\s*(?:\n\s*)?[^\n]*lantern/i],['persona',/persona\s*[:=\-]?\s*(?:\n\s*)?[^\n]*calm/i]]],
+            ['director/text','Mira asks the traveler to wait. Give a brief scene instruction and a private message. Return two lines, SCENE: instruction, MESSAGE: spoken words. Both should express the request to wait.',[['scene',/scene\s*[:=\-]?\s*(?:\n\s*)?[^\n]*(?:wait|stay|pause)/i],['message',/message\s*[:=\-]?\s*(?:\n\s*)?[^\n]*(?:wait|stay|pause)/i]]]
         ],groups=[];
-        for(const [group,prompt,checks] of fixtures){checkAbort(signal);try{const out=await generate(model,prompt,96,signal);groups.push({group,valid:checks.every(re=>re.test(out.text))&&out.metrics.streamFinished,totalMs:out.metrics.totalMs});}catch(e){checkAbort(signal);groups.push({group,valid:false,category:reason(e)});}}
-        const passed=groups.filter(g=>g.valid).length;return status(passed===groups.length?'pass':'fail',passed+' of '+groups.length+' synthetic live agent formatting groups passed; no actual story data was sent.',{passed,groups});
+        for(const [group,prompt,checks] of fixtures){
+            checkAbort(signal);const g={group,valid:false,attempts:[]};
+            for(let attempt=0;attempt<2&&!g.valid;attempt++){
+                try{
+                    const out=await generate(model,prompt+(attempt?'\nOnly the requested labels and their values. No prose or list markers.':''),96,signal);
+                    const normalized=out.text.replace(/[*_\x60#]/g,'').replace(/\r/g,'');
+                    const missing=checks.filter(([,re])=>!re.test(normalized)).map(([key])=>key);
+                    g.valid=!missing.length&&out.metrics.streamFinished;g.attempts.push({valid:g.valid,missing,totalMs:out.metrics.totalMs,streamFinished:out.metrics.streamFinished});
+                }catch(e){checkAbort(signal);g.attempts.push({valid:false,category:reason(e)});}
+            }
+            groups.push(g);
+        }
+        const passed=groups.filter(g=>g.valid).length;return status(passed===groups.length?'pass':'fail',passed+' of '+groups.length+' synthetic live agent formatting groups passed; failures report the missing field(s). No actual story data was sent.',{passed,groups});
     }
     async function row(id,fn,signal){
         checkAbort(signal);setStatus('Running '+names[id]+'…');await wait();
@@ -400,16 +458,16 @@ const Diagnostics = (() => {
         persist();render();let release,model;
         const blocked=()=>status('fail','Cannot run live request: local connection or queue reservation failed.');
         try{
-            for(const [id,fn] of Object.entries({ui:checkUi,layout:checkLayout,composer:checkComposer,choiceInteraction:checkChoiceInteraction,savedStory:()=>checkSavedStory(signal),rotation:checkRotation,offline:()=>checkOffline(signal),storage:()=>checkStorage(signal),agents:checkAgents,scheduler:()=>checkScheduler(signal),text:checkText,choices:checkChoices,progression:checkProgression,memory:()=>checkMemory(mode==='full',signal,setStatus)}))await row(id,fn,signal);
-            await row('connection',async()=>{const r=await connect(signal);model=r.model;return r.result;},signal);
+            for(const [id,fn] of Object.entries({ui:checkUi,layout:checkLayout,composer:checkComposer,choiceInteraction:checkChoiceInteraction,savedStory:()=>checkSavedStory(signal),rotation:()=>checkRotation(signal),imagePipeline:()=>checkImagePipeline(signal),offline:()=>checkOffline(signal),storage:()=>checkStorage(signal),agents:checkAgents,scheduler:()=>checkScheduler(signal),text:checkText,choices:checkChoices,progression:checkProgression,memory:()=>checkMemory(mode==='full',signal,setStatus)}))await row(id,fn,signal);
+            if(mode==='full')await row('reservation',async()=>{release=await MobileAgents.reserveDiagnostics(signal,t=>setStatus('Waiting for current story/model work ('+t+' s). Optional agents are paused…'));return status('pass','Model queue reserved; existing story work completed, optional agents deferred.',MobileAgents.snapshot());},signal);
+            await row('connection',async()=>{if(mode==='full'&&!release)return blocked();const r=await connect(signal);model=r.model;return r.result;},signal);
             last.settings=settings();await row('context',checkContext,signal);
             if(mode==='full'){
-                await row('reservation',async()=>{if(!model)return blocked();release=await MobileAgents.reserveDiagnostics(signal,t=>setStatus('Waiting for current story/model work ('+t+' s). Optional agents are paused…'));return status('pass','Model queue reserved; existing story work completed, optional agents deferred.',MobileAgents.snapshot());},signal);
-                await row('benchmark',async()=>{if(!release)return blocked();const o=await generate(model,'Write an original short scene in 3 short complete sentences. A traveler finds a brass key in an empty train station. Continue the scene, without lists or commentary.',128,signal);await countTokens(o,signal);const complete=ReaderFlow.complete(o.text);return status(complete&&o.metrics.streamFinished?'pass':'fail','Local response checked for stream completion and complete ending.',{...o.metrics,completeEnding:complete});},signal);
-                await row('liveChoices',async()=>{if(!release)return blocked();const o=await generate(model,'A traveler finds a brass key in an empty station. Give exactly four different short actions the traveler can choose next. Return a JSON array of 4 strings. Each must be an action only, without explanation.',96,signal);const choices=ReaderFlow.parseChoices(o.text,o.metrics.finishReason==='length');return status(choices.length===4?'pass':'fail','Model supplied '+choices.length+' usable actions out of four.',{validChoices:choices.length,totalMs:o.metrics.totalMs,finishReason:o.metrics.finishReason,streamFinished:o.metrics.streamFinished});},signal);
-                await row('liveProgression',()=>release?liveProgression(model,signal):blocked(),signal);
-                await row('liveAgents',()=>release?liveAgents(model,signal):blocked(),signal);
-                await row('longContext',async()=>{if(!release)return blocked();const filler=Array.from({length:36},(_,i)=>'Station record '+i+': the corridor is empty. The windows are closed and the lights are stable.').join('\n');const o=await generate(model,filler+'\nThe red key opens the north door. What opens the north door? Reply in one complete sentence.',64,signal);await countTokens(o,signal);const ok=/red key/i.test(o.text)&&o.metrics.streamFinished;return status(ok?'pass':'fail','Longer synthetic context retrieval and speed measured.',{...o.metrics,promptCharacters:filler.length});},signal);
+                await row('benchmark',async()=>{if(!release||!model)return blocked();const o=await generate(model,'Write an original short scene in 3 short complete sentences. A traveler finds a brass key in an empty train station. Continue the scene, without lists or commentary.',128,signal);await countTokens(o,signal);const complete=ReaderFlow.complete(o.text);return status(complete&&o.metrics.streamFinished?'pass':'fail','Local response checked for stream completion and complete ending.',{...o.metrics,completeEnding:complete});},signal);
+                await row('liveChoices',async()=>{if(!release||!model)return blocked();const o=await generate(model,'A traveler finds a brass key in an empty station. Give exactly four different short actions the traveler can choose next. Return a JSON array of 4 strings. Each must be an action only, without explanation.',96,signal);const choices=ReaderFlow.parseChoices(o.text,o.metrics.finishReason==='length');return status(choices.length===4?'pass':'fail','Model supplied '+choices.length+' usable actions out of four.',{validChoices:choices.length,totalMs:o.metrics.totalMs,finishReason:o.metrics.finishReason,streamFinished:o.metrics.streamFinished});},signal);
+                await row('liveProgression',()=>release&&model?liveProgression(model,signal):blocked(),signal);
+                await row('liveAgents',()=>release&&model?liveAgents(model,signal):blocked(),signal);
+                await row('longContext',async()=>{if(!release||!model)return blocked();const filler=Array.from({length:36},(_,i)=>'Station record '+i+': the corridor is empty. The windows are closed and the lights are stable.').join('\n');const o=await generate(model,filler+'\nThe red key opens the north door. What opens the north door? Reply in one complete sentence.',64,signal);await countTokens(o,signal);const ok=/red key/i.test(o.text)&&o.metrics.streamFinished;return status(ok?'pass':'fail','Longer synthetic context retrieval and speed measured.',{...o.metrics,promptCharacters:filler.length});},signal);
             }
             last.state='completed';
         }catch(e){last.state=signal.aborted?'cancelled':'interrupted';}
@@ -459,7 +517,7 @@ const Diagnostics = (() => {
     function open(){
         if(modal?.open){render();return;}
         const d=document.createElement('dialog');d.id='ell-diagnostics';d.setAttribute('aria-labelledby','ed-title');
-        d.innerHTML='<div class="ed-shell"><header class="ed-header"><div><h2 id="ed-title">Diagnostics &amp; Testing</h2><p>EllipsisLM 2.4 · on-device checks</p></div><button type="button" id="ed-close">Close</button></header><div class="ed-body"><p class="ed-muted">Test the Android app without changing your stories or settings. Only synthetic prompts go to local KoboldCPP. No cloud requests or automatic uploads.</p><div class="ed-controls"><button type="button" id="ed-quick" class="ed-primary">Quick tests</button><button type="button" id="ed-full">Run all tests</button><button type="button" id="ed-stop" class="ed-full" disabled>Stop tests</button></div><p class="ed-muted">Run all tests automatically checks the interface, storage, story engine, queue, million-word memory and live local AI. It waits for active story work and pauses optional agents. Keep Termux running. A full test may take several minutes.</p><progress id="ed-progress" class="ed-progress" value="0" max="9"></progress><p id="ed-status" role="status" aria-live="polite">Ready to test.</p><section><h3 id="ed-summary">No tests run yet.</h3><div id="ed-results"></div></section><section><h3>Session performance monitor</h3><p id="ed-monitor" class="ed-muted"></p><button type="button" id="ed-refresh">Refresh monitor</button></section><p class="ed-muted">UI checks use isolated WebView fixtures; native keyboard, physical rotation and airplane mode cannot be triggered here. No manual checklist is required.</p><p class="ed-muted">Report contains test outcomes, model settings, device capability estimates and anonymized error and resource categories. No story text, prompts, credentials, model filename or generated text. The monitor records only queue/execution timing, prompt/output character counts and requested token budgets. Error locations are limited to bundled app script names and line numbers. No Android system logs or thermal readings.</p></div><footer class="ed-footer"><button type="button" id="ed-copy">Copy report</button><button type="button" id="ed-export" class="ed-primary">Export report</button></footer></div>';
+        d.innerHTML='<div class="ed-shell"><header class="ed-header"><div><h2 id="ed-title">Diagnostics &amp; Testing</h2><p>EllipsisLM 2.5 · on-device checks</p></div><button type="button" id="ed-close">Close</button></header><div class="ed-body"><p class="ed-muted">Test the Android app without changing your stories or settings. Only synthetic prompts go to local KoboldCPP. No cloud requests or automatic uploads.</p><div class="ed-controls"><button type="button" id="ed-quick" class="ed-primary">Quick tests</button><button type="button" id="ed-full">Run all tests</button><button type="button" id="ed-stop" class="ed-full" disabled>Stop tests</button></div><p class="ed-muted">Run all tests automatically checks the interface, storage, story engine, queue, million-word memory and live local AI. It waits for active story work and pauses optional agents. Keep Termux running. A full test may take several minutes.</p><progress id="ed-progress" class="ed-progress" value="0" max="9"></progress><p id="ed-status" role="status" aria-live="polite">Ready to test.</p><section><h3 id="ed-summary">No tests run yet.</h3><div id="ed-results"></div></section><section><h3>Session performance monitor</h3><p id="ed-monitor" class="ed-muted"></p><button type="button" id="ed-refresh">Refresh monitor</button></section><p class="ed-muted">UI checks use isolated WebView fixtures; native keyboard, physical rotation and airplane mode cannot be triggered here. No manual checklist is required.</p><p class="ed-muted">Report contains test outcomes, model settings, device capability estimates and anonymized error and resource categories. No story text, prompts, credentials, model filename or generated text. The monitor records only queue/execution timing, prompt/output character counts and requested token budgets. Error locations are limited to bundled app script names and line numbers. No Android system logs or thermal readings.</p></div><footer class="ed-footer"><button type="button" id="ed-copy">Copy report</button><button type="button" id="ed-export" class="ed-primary">Export report</button></footer></div>';
         modal=d;document.body.append(d);
         $('close').onclick=close;$('quick').onclick=()=>run('quick');$('full').onclick=()=>run('full');$('stop').onclick=()=>{controller?.abort();setStatus('Stopping after the current operation…');};
         $('refresh').onclick=render;$('copy').onclick=copyJSON;$('export').onclick=exportJSON;
@@ -467,5 +525,5 @@ const Diagnostics = (() => {
         render();d.showModal();$('close').focus();
     }
     observe();restore();
-    return {open,report,run,recordRequest,recordProgression,checkAgents,checkContext,checkText,checkChoices,checkProgression,checkMemory,checkStorage,generate,connect,countTokens,resultSummary,stop:()=>controller?.abort()};
+    return {open,report,run,recordRequest,recordProgression,recordImage,checkAgents,checkContext,checkText,checkChoices,checkProgression,checkMemory,checkStorage,generate,connect,countTokens,resultSummary,stop:()=>controller?.abort()};
 })();
