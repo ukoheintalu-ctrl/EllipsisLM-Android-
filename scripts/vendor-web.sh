@@ -100,6 +100,7 @@ node ../../../../tests/graphite-theme.test.cjs index.html
 # Isolated on-device diagnostics and privacy-safe performance reports.
 python3 ../../../../scripts/diagnostics-optimize.py index.html
 python3 ../../../../scripts/reader-performance-optimize.py index.html
+python3 ../../../../scripts/action-recovery-optimize.py index.html
 node ../../../../tests/diagnostics.test.cjs index.html
 node ../../../../tests/choice-performance.test.cjs index.html
 node ../../../../tests/progression-scheduler.test.cjs index.html
