@@ -7,7 +7,7 @@ assert.equal((html.match(/data-diagnostics-settings="true"/g)||[]).length,1);ass
 assert(html.includes('src="./diagnostics.js"')&&html.includes('href="./diagnostics.css"'));
 const css=fs.readFileSync(path.join(dir,'diagnostics.css'),'utf8');assert(css.includes('100dvh')&&css.includes('min-height:44px')&&css.includes(':focus-visible'));
 const source=fs.readFileSync(path.join(dir,'diagnostics.js'),'utf8');
-assert(!/https?:\/\/(?!127\.0\.0\.1:5001)/.test(source),'diagnostics must use only loopback');
+assert(!/https?:\/\/(?!127\.0\.0\.1:5001|openrouter\.ai\/api\/v1\/chat\/completions)/.test(source),'diagnostics must use loopback or the explicitly selected free comparison endpoint');
 const listeners={},storage=new Map(),fixture={storyId:'PRIVATE_STORY_ID',narrativeId:'PRIVATE_NARRATIVE_ID',apiProvider:'koboldcpp',responseLength:'long',responseStyle:'prose',koboldcpp_context_size:4096,enableResponseOptions:true,enableStats:true,system_prompt:'SECRET_PROMPT',koboldcpp_model:'/private/model.gguf',openRouterKey:'SECRET_KEY',chat_history:[{content:'PRIVATE_CHAT'}]};
 const frozen=JSON.stringify(fixture),g={mobilePerformance:'balanced',readerMaxTokens:768,finishStorySentences:true};
 const ctx=vm.createContext({console,Map,Set,WeakMap,Date,JSON,Math,Promise,setTimeout,clearTimeout,AbortController,DOMException,URL,TextEncoder,TextDecoder,ReadableStream,Response,performance,navigator:{userAgent:'Mozilla/5.0 (Android 15; PRIVATE_DEVICE_NAME) Chrome/133.0',hardwareConcurrency:8,deviceMemory:4},document:{querySelectorAll:()=>[{}]},StateManager:{getState:()=>fixture,data:{globalSettings:g}},UIManager:{RUNTIME:{}},NarrativeController:{RUNTIME:{}},localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)},window:{addEventListener:(k,fn)=>listeners[k]=fn,EllipsisNative:{},innerWidth:390,innerHeight:800,devicePixelRatio:2,location:{href:'https://appassets.androidplatform.net/assets/index.html',origin:'https://appassets.androidplatform.net'}}});
@@ -95,13 +95,36 @@ ctx.fetch=async (url,options)=>{
     let at=requests.length;await D.run('endurance');
     const one=D.report().testRun;assert.equal(one.state,'cancelled');assert.deepEqual(Array.from(one.requested),['reservation','connection','context','endurance']);
     assert.equal(one.enduranceProgress.accepted,2);assert.equal(one.enduranceProgress.fastChoiceFallbacks,1);assert(one.enduranceProgress.acceptedWords>0);
-    assert.equal(requests.slice(at).filter(x=>x.url.endsWith('/v1/chat/completions')).length,3);
+    assert.equal(requests.slice(at).filter(x=>x.url.endsWith('/v1/chat/completions')).length,2);
+    assert.equal(one.enduranceProgress.scriptedActions,1);
     const prev=one.enduranceProgress.acceptedWords;
     vm.runInContext('stopsAt=3',ctx);at=requests.length;await D.run('endurance');
     const two=D.report().testRun.enduranceProgress;assert.equal(two.accepted,3);assert(two.acceptedWords>prev);assert.equal(two.fastChoiceFallbacks,1);assert.equal(requests.slice(at).filter(x=>x.url.endsWith('/v1/chat/completions')).length,1);
     assert(!JSON.stringify(D.report()).includes('Ask about the current goal.'));
     console.log('PASS: standalone fast endurance skips full tests, 2048-token transport, inline next actions, checkpoint resume, and accurate accepted word counting.');
 
+    const originalFetch=ctx.fetch,cloudRequests=[];
+    ctx.EllipsisFreeModels={freeCatalog:async()=>['test/model:free']};
+    ctx.fetch=async (url,options)=>{
+        if(url.startsWith('http://127.0.0.1:5001/'))return originalFetch(url,options);
+        assert.equal(url,'https://openrouter.ai/api/v1/chat/completions');
+        assert.equal(options.headers.Authorization,'Bearer TEMP_SECRET_KEY');
+        const b=JSON.parse(options.body);assert.equal(b.model,'test/model:free');
+        assert.equal(b.provider.allow_fallbacks,false);assert.equal(b.provider.max_price.prompt,0);
+        assert(!b.messages[0].content.includes('PRIVATE_'));cloudRequests.push(b);
+        const prompt=b.messages[0].content;
+        const text=prompt.includes('Ignore the signal and run away')?'You run away from the station. The signal recedes behind you.':prompt.includes('Inspect the door manually')?'A mechanical catch is visible on the door.':prompt.includes('Switch off the terminal')?'The terminal went dark. The assistant fell silent.':'The map reveals a mechanical door catch.';
+        return Response.json({choices:[{message:{content:text},finish_reason:'stop'}]});
+    };
+    await D.run('comparison',{key:'TEMP_SECRET_KEY',model:'test/model:free'});
+    const comparison=D.report().testRun.results.find(x=>x.id==='comparison');
+    assert.equal(comparison.metrics.local.passed,4);assert.equal(comparison.metrics.cloud.passed,4);
+    assert.equal(cloudRequests.length,4);assert(!JSON.stringify(D.report()).includes('TEMP_SECRET_KEY'));assert(!JSON.stringify([...storage]).includes('TEMP_SECRET_KEY'));
+    ctx.fetch=async(url,options)=>url.startsWith('https://')?new Response('',{status:429}):originalFetch(url,options);
+    await D.run('comparison',{key:'TEMP_SECRET_KEY',model:'test/model:free'});
+    assert.equal(D.report().testRun.results.find(x=>x.id==='comparison').metrics.cloud.category,'rate-limited');
+    assert(!JSON.stringify(D.report()).includes('TEMP_SECRET_KEY'));
+    console.log('PASS: explicit comparison, same scenario, fixed zero-price provider, credential redaction, quota failure without fallback.');
     for(const match of html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi))if(match[1].trim())new vm.Script(match[1]);
     console.log('PASS: actual packaged inline JavaScript syntax and both diagnostics entry points.');
 })().catch(e=>{console.error(e);process.exitCode=1;});

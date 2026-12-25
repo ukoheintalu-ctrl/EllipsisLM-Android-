@@ -74,16 +74,27 @@
             try{native.postMessage(JSON.stringify({id,action:'kobold',path:url.pathname,method,body:body||''}));}catch(e){finish(s,id,e);}
         });
     }
+    const verified=new Set();
+    const isFreeId=id=>typeof id==='string'&&/^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._:/-]*:free$/i.test(id)&&id.length<=180;
+    const freeCatalog=async(signal)=>{
+        // Catalogue access is only on explicit request. No API key needed.
+        const res=await window.fetch('https://openrouter.ai/api/v1/models',{signal,redirect:'error'});
+        if(!res.ok)throw Object.assign(new Error('Free model catalogue unavailable'),{httpStatus:res.status});
+        const data=await res.json(),list=(Array.isArray(data.data)?data.data:[]).filter(m=>isFreeId(m.id)&&m.pricing&&['prompt','completion'].every(k=>m.pricing[k]!=null&&String(m.pricing[k]).trim()!==''&&Number(m.pricing[k])===0)&&Object.values(m.pricing).every(v=>v==null||(String(v).trim()!==''&&Number(v)===0))&&(!m.architecture?.output_modalities||m.architecture.output_modalities.includes('text')));
+        verified.clear();for(const m of list)verified.add(m.id);
+        return [...verified].sort();
+    };
+    const allows=model=>allowed.includes(model)||verified.has(model);
     const assertAllowed=(_settings,model,modality='text')=>{
-        if(!allowed.includes(model) || !['text','vision'].includes(modality))
+        if(!allows(model) || !['text','vision'].includes(modality))
             throw new Error('Free-only Android edition: select a free text/vision model. No paid fallback.');
         if(modality==='vision' && model!=='openrouter/free')
             throw new Error('Use the Free Models Router for image understanding.');
     };
     const validBody=p=>{
-        if(!p||!allowed.includes(p.model)||p.models||p.route||p.plugins||p.tools||p.tool_choice||p.response_format?.type==='image'
+        if(!p||!allows(p.model)||p.models||p.route||p.plugins||p.tools||p.tool_choice||p.response_format?.type==='image'
             ||(p.modalities&&(!Array.isArray(p.modalities)||p.modalities.some(x=>x!=='text')))
-            ||p.audio||p.image_config||p.web_search_options)
+            ||p.audio||p.image_config||p.web_search_options||p.transforms||p.provider?.order||p.provider?.only||p.provider?.ignore||p.provider?.max_price&&Object.values(p.provider.max_price).some(v=>Number(v)!==0))
             throw new Error('This request is not a permitted free text or vision request.');
         return p;
     };
@@ -100,6 +111,7 @@
         }
         if(url.protocol==='http:')throw new Error('Only HTTPS services and on-device KoboldCPP are permitted.');
         if(url.hostname==='openrouter.ai' && url.pathname.startsWith('/api/')){
+            if(url.origin!=='https://openrouter.ai'||url.username||url.password)throw new Error('Unapproved OpenRouter origin.');
             if(method==='POST'){
                 if(url.pathname!=='/api/v1/chat/completions')throw new Error('Paid or unsupported API blocked.');
                 const body=typeof init.body==='string'?JSON.parse(init.body):null;
@@ -119,7 +131,7 @@
         // Never forward external authorization headers to an unapproved host.
         const headers=new Headers(init.headers||(input instanceof Request?input.headers:undefined));
         if(headers.has('Authorization')&&url.hostname!=='openrouter.ai')throw new Error('Unknown credential destination.');
-        return originalFetch(input,init);
+        return originalFetch(input,url.hostname==='openrouter.ai'?{...init,redirect:'error'}:init);
     };
     function external(url) {
         if(native) return call('external',{url}).catch(e=>alert(e.message));
@@ -199,7 +211,7 @@
         }}
         walk(result);return result;
     }
-    window.EllipsisFreeModels=Object.freeze({models:allowed,assertAllowed,connect});
+    window.EllipsisFreeModels=Object.freeze({models:allowed,assertAllowed,connect,freeCatalog});
     window.AndroidFree=Object.freeze({call,copy,external,speak,stopSpeech,makeAmbient,sanitizeBackup,validBody,downloadInstaller});
     window.EllipsisInstall=Object.freeze({install:()=>alert('EllipsisLM is already installed as an Android app.')});
 })();

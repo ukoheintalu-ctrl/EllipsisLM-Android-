@@ -1,10 +1,10 @@
-/* EllipsisLM 2.9: opt-in, local, non-destructive Android diagnostics.
+/* EllipsisLM 3.0: opt-in, local and explicitly requested free-cloud diagnostics.
  * No stories, prompts, response text, API keys, URLs, filenames, stack traces
- * or identifiers are collected. Synthetic prompts only go to 127.0.0.1:5001.
+ * or local identifiers are collected. Optional comparisons send only synthetic prompts and report the public selected model ID.
  */
 const Diagnostics = (() => {
     'use strict';
-    const VERSION='2.9-android', BASE='http://127.0.0.1:5001', KEY='ellipsislm-diagnostics-last-v1';
+    const VERSION='3.0-android', BASE='http://127.0.0.1:5001', KEY='ellipsislm-diagnostics-last-v1';
     const scriptNames=['index.html','android-free.js','mobile-edition.js','world-discovery.js','reader-flow.js','mobile-agents.js','generation-options.js','story-memory.js','reader-desk.js','diagnostics.js','pollinations-free.js','reading-screen.js','story-quality.js'];
     const agentNames=['turnAnalysis','stats','journal','knowledge','persona','choices','text','director','event','eventManual','visual','visualManual','casting','map','mapNpc','mapDetail'];
     const lengths=['normal','short','medium','long','novel'],styles=['normal','prose','roleplay'];
@@ -18,7 +18,7 @@ const Diagnostics = (() => {
     const safeEnum=(value,values,fallback='unknown')=>values.includes(value)?value:fallback;
     const finite=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0?v:null;
     const retain=(array,obj)=>{array.push(obj);if(array.length>80)array.shift();};
-    const reason=e=>e?.name==='AbortError'?'cancelled':e?.name==='TimeoutError'?'timeout':e?.name==='TypeError'?'network-or-runtime':e?.name==='QuotaExceededError'?'storage-quota':e?.diagnosticCode?'assertion':'error';
+    const reason=e=>e?.httpStatus===429?'rate-limited':e?.httpStatus===401||e?.httpStatus===403?'authorization':e?.httpStatus===402?'quota-or-payment-required':e?.httpStatus?'http-'+e.httpStatus:e?.name==='AbortError'?'cancelled':e?.name==='TimeoutError'?'timeout':e?.name==='TypeError'?'network-or-runtime':e?.name==='QuotaExceededError'?'storage-quota':e?.diagnosticCode?'assertion':'error';
     const safeCodes=new Set(['agent-flags','analysis-dependencies','generation-rules','master-chance','length-limits','sentence-ending','complete-prefix','choice-count','choice-cleaning','narrator-perspective','repeated-opening','new-scene','memory-count','archive-lookup','search-lookup','private-exclusion','append-index','history-page','storage-roundtrip','ui-controls','encoding','live-empty','live-stream','model-list','retreat-contradiction','retreat-unresolved','retreat-outcome','retreat-obstacle','latest-action']);
     let modal=null,controller=null,last=null,running=false,serverContext=null,serverContextSource='unverified';
     const $=id=>modal?.querySelector('#ed-'+id);
@@ -72,7 +72,7 @@ const Diagnostics = (() => {
         });
     }
     function recordProgression(outcome,issue){
-        const issues=['repeated-opening','player-voice','unrequested-action','shutdown-unresolved','reset-unresolved','retreat-unresolved','readiness-unresolved','stream-timeout','transport-interrupted','recycled-scene','empty','incomplete','author-approved','other'];
+        const issues=['repeated-opening','player-voice','unrequested-action','shutdown-unresolved','reset-unresolved','retreat-unresolved','readiness-unresolved','continuity-contradiction','stream-timeout','transport-interrupted','recycled-scene','empty','incomplete','author-approved','other'];
         retain(runtime.progression,{outcome:safeEnum(outcome,['accepted','rejected','recovered','failed','salvaged','review','approved']),issue:issue?safeEnum(issue,issues):null,seconds:Math.round((Date.now()-epoch)/1000)});
     }
     function recordImage(data){
@@ -387,13 +387,16 @@ const Diagnostics = (() => {
         serverContext=probe.value;serverContextSource=probe.source;
         return {model:model.id,result:status('pass','KoboldCPP returned a model on this phone.',{latencyMs:ms(now()-start),models:models.length,serverContextTokens:serverContext})};
     }
-    async function generate(model,prompt,max,signal,fetcher=fetch,onProgress=null){
+    async function generate(model,prompt,max,signal,fetcher=fetch,onProgress=null,transport=null){
         const start=now();
         return timed(signal,Math.max(100000,Math.min(300000,max*125)),async sg=>{
-            const res=await fetcher(BASE+'/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model,messages:[{role:'user',content:prompt}],temperature:.15,max_tokens:max,max_completion_tokens:max,stream:true}),signal:sg});
+            const remote=transport?.provider==='openrouter';
+            if(remote&&!transport.key)throw Error('OpenRouter API key required');
+            const res=await fetcher(remote?'https://openrouter.ai/api/v1/chat/completions':BASE+'/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json',...(remote?{Authorization:'Bearer '+transport.key}:{})},body:JSON.stringify({model,messages:[{role:'user',content:prompt}],temperature:.15,max_tokens:max,...(remote?{provider:{allow_fallbacks:false,max_price:{prompt:0,completion:0}}}:{max_completion_tokens:max}),stream:true}),signal:sg,redirect:'error'});
             if(!res.ok)throw Object.assign(new Error(),{httpStatus:res.status});
             let text='',first=null,finish='unknown',usage=null,ended=false,stream=false,reasoningChars=0,lastProgress=0;
             const consume=packet=>{
+                if(packet?.error)throw Object.assign(new Error('Model stream error'),{diagnosticCode:'live-stream',httpStatus:Number(packet.error.code)||undefined});
                 const choice=packet?.choices?.[0]||{},delta=choice.delta||choice.message||{};
                 const chunk=typeof delta.content==='string'?delta.content:'',reasoning=typeof delta.reasoning_content==='string'?delta.reasoning_content:'';
                 if(chunk||reasoning){if(first===null)first=now();text+=chunk;reasoningChars+=reasoning.length;if(onProgress&&now()-lastProgress>=1000){lastProgress=now();onProgress(text.length,ms(lastProgress-start));}}
@@ -425,9 +428,9 @@ const Diagnostics = (() => {
             if(n!==null&&Number.isInteger(n)&&n>0&&n<=10000){output.metrics.completionTokens=n;output.metrics.tokenCountSource='output-retokenized-estimate';output.metrics.tokensPerSecond=output.metrics.totalMs>0?Math.round(n*10000/output.metrics.totalMs)/10:null;const decode=output.metrics.totalMs-(output.metrics.firstOutputMs??output.metrics.totalMs);output.metrics.generationTokensPerSecond=n>1&&decode>0?Math.round((n-1)*10000/decode)/10:null;}
         }catch(e){checkAbort(signal);}
     }
-    const names={promptAudit:'All editable prompt template contracts',mapGrounding:'Map context and coordinate validation',liveMap:'Live map consistency',storyArc:'Live original story arc sample',endurance:'100-hour original serial endurance',ui:'Interface controls',layout:'Story layout & scrolling',composer:'Composer input & send',choiceInteraction:'Choice and custom action',savedStory:'Saved story reload',rotation:'Viewport rotation & reflow',fullscreen:'Native fullscreen and system insets',imagePipeline:'Image decode & request monitor',offline:'Local assets / offline readiness',storage:'Local storage',agents:'Agent and generation rules',scheduler:'Interactive queue priorities',context:'Context configuration',text:'Sentence completion & encoding',choices:'CYOA cleanup',progression:'Story progression',memory:'Story memory',connection:'KoboldCPP connection',reservation:'Model queue reservation',benchmark:'Live AI speed & response',liveChoices:'Live AI choice generation',liveProgression:'Live multi-turn progression',liveAgents:'Live agent output contract',longContext:'Live longer-context performance'};
-    const plan=mode=>mode==='endurance'?['reservation','connection','context','endurance']:['ui','layout','composer','choiceInteraction','savedStory','rotation','fullscreen','imagePipeline','offline','storage','agents','scheduler','text','choices','progression','memory','promptAudit','mapGrounding',...(mode!=='quick'?['reservation']:[]),'connection','context',...(mode!=='quick'?['benchmark','liveChoices','liveProgression','liveAgents','longContext','liveMap','storyArc']:[])];
-    async function liveProgression(model,signal){
+    const names={comparison:'Free OpenRouter vs local story progression',promptAudit:'All editable prompt template contracts',mapGrounding:'Map context and coordinate validation',liveMap:'Live map consistency',storyArc:'Live original story arc sample',endurance:'100-hour original serial endurance',ui:'Interface controls',layout:'Story layout & scrolling',composer:'Composer input & send',choiceInteraction:'Choice and custom action',savedStory:'Saved story reload',rotation:'Viewport rotation & reflow',fullscreen:'Native fullscreen and system insets',imagePipeline:'Image decode & request monitor',offline:'Local assets / offline readiness',storage:'Local storage',agents:'Agent and generation rules',scheduler:'Interactive queue priorities',context:'Context configuration',text:'Sentence completion & encoding',choices:'CYOA cleanup',progression:'Story progression',memory:'Story memory',connection:'KoboldCPP connection',reservation:'Model queue reservation',benchmark:'Live AI speed & response',liveChoices:'Live AI choice generation',liveProgression:'Live multi-turn progression',liveAgents:'Live agent output contract',longContext:'Live longer-context performance'};
+    const plan=mode=>mode==='comparison'?['reservation','connection','context','comparison']:mode==='endurance'?['reservation','connection','context','endurance']:['ui','layout','composer','choiceInteraction','savedStory','rotation','fullscreen','imagePipeline','offline','storage','agents','scheduler','text','choices','progression','memory','promptAudit','mapGrounding',...(mode!=='quick'?['reservation']:[]),'connection','context',...(mode!=='quick'?['benchmark','liveChoices','liveProgression','liveAgents','longContext','liveMap','storyArc']:[])];
+    async function liveProgression(model,signal,transport=null){
         const m=isolatedMemory(),player={id:'diag-player',name:'Traveler',is_user:true},narrator={id:'diag-narrator',name:'Narrator',is_narrator:true};
         const actions=['Scan the map, quickly.','Switch off the terminal and assistant.','Inspect the door manually.','Ignore the signal and run away from the station.'];
         const scene=['A map, terminal and assistant are online. A locked service door sits nearby.','The map reveals a mechanical door catch.','The terminal went dark and the assistant fell silent.','The service door is open. An old signal invites another scan, but the road outside is clear.'];
@@ -438,17 +441,35 @@ const Diagnostics = (() => {
             for(let attempt=0;attempt<2&&!accepted;attempt++){
                 try{
                     const input=attempt?m.recoveryPrompt(meta,128).text:m.render(meta,128).text;
-                    const out=await generate(model,input,128,signal);
+                    const out=await generate(model,input,128,signal,fetch,null,transport);
                     const issue=m.invalidTurn(out.text,meta),complete=ReaderFlow.complete(out.text),ok=!issue&&complete&&out.metrics.streamFinished;
-                    record.attempts.push({valid:ok,issue:ok?null:issue?m.progressionCode(issue):complete?'incomplete-stream':'incomplete',totalMs:out.metrics.totalMs,finishReason:out.metrics.finishReason,completeEnding:complete});
+                    record.attempts.push({valid:ok,issue:ok?null:issue?m.progressionCode(issue):complete?'incomplete-stream':'incomplete',totalMs:out.metrics.totalMs,firstOutputMs:out.metrics.firstOutputMs,words:StoryQuality.words(out.text),finishReason:out.metrics.finishReason,completeEnding:complete});
                     if(ok)accepted=out.text;else{meta.retryReason=issue||'incomplete ending';const prefix=m.validPrefix(out.text,meta);if(prefix&&out.metrics.streamFinished){accepted=prefix;record.salvaged=true;}}
-                }catch(e){checkAbort(signal);record.attempts.push({valid:false,category:reason(e)});}
+                }catch(e){checkAbort(signal);record.attempts.push({valid:false,category:reason(e)});if(transport&&[401,402,403,429].includes(e.httpStatus))throw e;}
             }
-            record.valid=!!accepted;turns.push(record);
+            record.valid=!!accepted;record.acceptedWords=StoryQuality.words(accepted);record.fixtureReset=!accepted;turns.push(record);
             h.push(msg('r'+i,accepted||scene[Math.min(i+1,scene.length-1)]));
         }
         const passed=turns.filter(t=>t.valid).length;
         return status(passed===actions.length?'pass':'fail',passed+' of '+actions.length+' live turns passed production story prompts, action validation and bounded retry. Each failed attempt includes a reason category; bad output is not counted as success.',{passed,turns});
+    }
+    async function compareProviders(local,signal,options){
+        if(!options.key||!options.model)return status('fail','Enter a free OpenRouter key and select a verified free model.');
+        // Repeat catalog validation when the comparison starts. Never send
+        // a key to another endpoint, or substitute a different paid model.
+        const catalog=await timed(signal,12000,sg=>EllipsisFreeModels.freeCatalog(sg));
+        if(!catalog.includes(options.model))return status('fail','Selected model is no longer listed as zero-price. Load free models again.');
+        const summarize=result=>{
+            const turns=result.metrics.turns,attempts=turns.flatMap(t=>t.attempts),elapsed=attempts.reduce((n,a)=>n+(a.totalMs||0),0),words=turns.reduce((n,t)=>n+(t.acceptedWords||0),0);
+            return {status:result.status,passed:result.metrics.passed,totalTurns:turns.length,attempts:attempts.length,acceptedWords:words,elapsedMs:elapsed,wordsPerSecond:elapsed?Math.round(words*100000/elapsed)/100:null,turns};
+        };
+        setStatus('Comparison: running the original four-turn scenario on local KoboldCPP…');
+        const localResult=summarize(await liveProgression(local,signal));
+        setStatus('Comparison: running the same initial premise and four player actions on '+options.model+'…');
+        let cloud;
+        try{cloud=summarize(await liveProgression(options.model,signal,{provider:'openrouter',key:options.key}));}
+        catch(e){checkAbort(signal);return status('warn','Local comparison finished. Cloud run stopped: '+reason(e)+'. No paid fallback was attempted.',{local:localResult,cloud:{model:options.model,category:reason(e)}});}
+        return status(localResult.passed===4&&cloud.passed===4?'pass':'warn','Both providers used the same original premise, action sequence, temperature, token budget and validator. Each follows its own generated history. The comparison measures action resolution and speed, not literary quality. Local '+localResult.passed+'/4; OpenRouter '+cloud.passed+'/4.',{local:localResult,cloud:{model:options.model,...cloud}});
     }
     async function liveAgents(model,signal){
         const fixtures=[
@@ -510,6 +531,7 @@ const Diagnostics = (() => {
         let result=null,summary='';
         for(let i=0;i<2;i++){
             try{
+                r.reviewRequests=(r.reviewRequests||0)+1;
                 const judge=await generate(model,input+(i?'\nOnly A:, B:, C:, D: and SUMMARY: lines. No commentary.':''),128,signal);
                 result=StoryQuality.rubric(judge.text);
                 if(!judge.metrics.streamFinished)result={valid:false,passed:false,results:{}};
@@ -528,7 +550,7 @@ const Diagnostics = (() => {
     async function fastEndurance(model,signal,options={}){
         // Original 2.8 checkpoints remain compatible. Fast runs do not repeat
         // the general diagnostics, and only accepted narrative words count.
-        const target=options.target||StoryQuality.targetWords(),db=options.db||await StoryQuality.openEndurance();
+        const target=options.target||StoryQuality.targetWords(),db=options.db||await StoryQuality.openEndurance(target);
         let r=await StoryQuality.restore(db,target);
         const player={id:'diag-player',name:'Courier',is_user:true,description:'A courier with a sealed blue case; no supernatural powers.'},narrator={id:'diag-narrator',name:'Narrator',is_narrator:true};
         const opening=msg('opening','At dawn, a courier reaches a marked coastal road with a sealed blue case promised to the lighthouse keeper. The tide is rising.');
@@ -553,15 +575,12 @@ const Diagnostics = (() => {
                 const proposed=Array.isArray(r.nextActions)?r.nextActions:[];
                 if(proposed.length)action=String(proposed[(i-1)%proposed.length]);
                 else{
-                    // One separate choice request only when inline options
-                    // were missing/truncated, rather than one every turn.
+                    // Separate model-choice tests remain in full diagnostics.
+                    // Fast endurance uses explicit scripted actions when the
+                    // prose budget omitted inline options, not another call.
                     r.fastChoiceFallbacks=(r.fastChoiceFallbacks||0)+1;
-                    try{
-                        const prompt='Give two feasible next actions, JSON array of two short strings. No prose. Current scene: '+String(prior.content||'').slice(-650);
-                        r.fastRequests=(r.fastRequests||0)+1;r.fastPromptCharacters=(r.fastPromptCharacters||0)+prompt.length;
-                        const out=await generate(model,prompt,72,signal);
-                        const choices=ReaderFlow.parseChoices(out.text,out.metrics.finishReason==='length');const selected=choices[(i-1)%choices.length];action=String(selected?.prompt||selected||'').trim();
-                    }catch(e){checkAbort(signal);}
+                    r.scriptedActions=(r.scriptedActions||0)+1;
+                    action=StoryQuality.testAction(r);
                 }
                 if(!action)action='Pause and ask what has changed and what immediate options are available.';
                 const a=msg('a'+i,action,{character_id:player.id});
@@ -592,7 +611,7 @@ const Diagnostics = (() => {
                     const b=msg('b'+i,accepted),words=StoryQuality.words(accepted);
                     pair=[a,b];history=[opening,...[...history.slice(1),a,b].slice(-16)];
                     r.accepted++;r.words+=words;r.fastAcceptedWords=(r.fastAcceptedWords||0)+words;r.stageCounts[stage]++;r.fastArcStageCounts[arcStage]++;r.nextActions=newOptions;consecutive=0;
-                }else{r.rejected++;r.nextActions=[];consecutive++;}
+                }else{r.rejected++;r.nextActions=[];consecutive++;r.rejectionReasons=r.rejectionReasons||{};const why=issue?m.progressionCode(issue):'short-or-incomplete';r.rejectionReasons[why]=(r.rejectionReasons[why]||0)+1;}
                 // Commit the accepted text before a possibly slow review so
                 // stopping during review does not discard a large block.
                 r.qualityPending=!!(accepted&&(r.accepted%4===0||r.words>=target));
@@ -680,19 +699,21 @@ const Diagnostics = (() => {
         checkAbort(signal);
         return result;
     }
-    async function run(mode){
+    async function run(mode,options={}){
         if(running)return;
         running=true;controller=new AbortController();const signal=controller.signal,requested=plan(mode);
         last={schema:1,appVersion:VERSION,mode,startedAt:new Date().toISOString(),state:'running',device:device(),settings:settings(),requested,results:[]};
         persist();render();let release,model;
         const blocked=()=>status('fail','Cannot run live request: local connection or queue reservation failed.');
         try{
-            if(mode!=='endurance')for(const [id,fn] of Object.entries({ui:checkUi,layout:checkLayout,composer:checkComposer,choiceInteraction:checkChoiceInteraction,savedStory:()=>checkSavedStory(signal),rotation:()=>checkRotation(signal),fullscreen:()=>checkFullscreen(signal),imagePipeline:()=>checkImagePipeline(signal),offline:()=>checkOffline(signal),storage:()=>checkStorage(signal),agents:checkAgents,scheduler:()=>checkScheduler(signal),text:checkText,choices:checkChoices,progression:checkProgression,memory:()=>checkMemory(mode!=='quick',signal,setStatus),promptAudit:checkPromptAudit,mapGrounding:checkMapGrounding}))await row(id,fn,signal);
+            if(mode!=='endurance'&&mode!=='comparison')for(const [id,fn] of Object.entries({ui:checkUi,layout:checkLayout,composer:checkComposer,choiceInteraction:checkChoiceInteraction,savedStory:()=>checkSavedStory(signal),rotation:()=>checkRotation(signal),fullscreen:()=>checkFullscreen(signal),imagePipeline:()=>checkImagePipeline(signal),offline:()=>checkOffline(signal),storage:()=>checkStorage(signal),agents:checkAgents,scheduler:()=>checkScheduler(signal),text:checkText,choices:checkChoices,progression:checkProgression,memory:()=>checkMemory(mode!=='quick',signal,setStatus),promptAudit:checkPromptAudit,mapGrounding:checkMapGrounding}))await row(id,fn,signal);
             if(mode!=='quick')await row('reservation',async()=>{release=await MobileAgents.reserveDiagnostics(signal,t=>setStatus('Waiting for current story/model work ('+t+' s). Optional agents are paused…'));return status('pass','Model queue reserved; existing story work completed, optional agents deferred.',MobileAgents.snapshot());},signal);
             await row('connection',async()=>{if(mode!=='quick'&&!release)return blocked();const r=await connect(signal);model=r.model;return r.result;},signal);
             last.settings=settings();await row('context',checkContext,signal);
             if(mode==='endurance'){
-                await row('endurance',()=>release&&model?fastEndurance(model,signal):blocked(),signal);
+                await row('endurance',()=>release&&model?fastEndurance(model,signal,{target:options.target}):blocked(),signal);
+            }else if(mode==='comparison'){
+                await row('comparison',()=>release&&model?compareProviders(model,signal,options):blocked(),signal);
             }else if(mode!=='quick'){
                 await row('benchmark',async()=>{if(!release||!model)return blocked();const o=await generate(model,'Write an original short scene in 3 short complete sentences. A traveler finds a brass key in an empty train station. Continue the scene, without lists or commentary.',128,signal);await countTokens(o,signal);const complete=ReaderFlow.complete(o.text);return status(complete&&o.metrics.streamFinished?'pass':'fail','Local response checked for stream completion and complete ending.',{...o.metrics,completeEnding:complete});},signal);
                 await row('liveChoices',async()=>{if(!release||!model)return blocked();const o=await generate(model,'A traveler finds a brass key in an empty station. Give exactly four different short actions the traveler can choose next. Return a JSON array of 4 strings. Each must be an action only, without explanation.',96,signal);const choices=ReaderFlow.parseChoices(o.text,o.metrics.finishReason==='length');return status(choices.length===4?'pass':'fail','Model supplied '+choices.length+' usable actions out of four.',{validChoices:choices.length,totalMs:o.metrics.totalMs,finishReason:o.metrics.finishReason,streamFinished:o.metrics.streamFinished});},signal);
@@ -707,6 +728,7 @@ const Diagnostics = (() => {
         }catch(e){last.state=signal.aborted?'cancelled':'interrupted';}
         finally{
             try{release?.();}catch{}
+            if(mode==='comparison')options.key='';
             for(const id of requested)if(!last.results.some(r=>r.id===id))last.results.push({id,title:names[id],durationMs:0,...status(signal.aborted?'cancelled':'fail',signal.aborted?'User stopped the suite before this check.':'Suite interrupted before this check could run.')});
             last.finishedAt=new Date().toISOString();running=false;controller=null;persist();render();setStatus(last.state==='completed'?'All requested tests have results. Export or copy the report.':'Test suite stopped. Every requested check has an explicit result.');
         }
@@ -725,11 +747,12 @@ const Diagnostics = (() => {
             const tag=document.createElement('span');tag.className='ed-tag';tag.dataset.status=row.status;tag.textContent=row.status;
             const detail=document.createElement('p');detail.textContent=row.detail;
             header.append(name,tag);item.append(header,detail);
+            if(row.id==='comparison'){for(const [label,provider] of [['Local KoboldCPP',row.metrics?.local],['OpenRouter',row.metrics?.cloud]]){if(!provider)continue;const line=document.createElement('p');line.className='ed-muted';line.textContent=label+': '+niceMetrics(provider);item.append(line);}}
             const metrics=niceMetrics(row.metrics);if(metrics){const line=document.createElement('p');line.className='ed-muted';line.textContent=metrics;item.append(line);}
             rows.append(item);
         }
         const total=plan(last?.mode||'quick').length;$('progress').max=total;$('progress').value=last?.results.length||0;
-        $('quick').disabled=running;$('full').disabled=running;$('endurance').disabled=running;$('stop').disabled=!running;$('close').disabled=running;
+        $('quick').disabled=running;$('full').disabled=running;$('endurance').disabled=running;$('short-endurance').disabled=running;$('compare').disabled=running;$('load-models').disabled=running;$('cloud-key').disabled=running;$('cloud-model').disabled=running;$('stop').disabled=!running;$('close').disabled=running;
         $('copy').disabled=running;$('export').disabled=running;
         const n=runtime.requests.length,errors=runtime.errors.length;
         const recent=runtime.requests.filter(x=>x.outcome==='success').map(x=>x.elapsedMs).sort((a,b)=>a-b);
@@ -751,13 +774,16 @@ const Diagnostics = (() => {
     function open(){
         if(modal?.open){render();return;}
         const d=document.createElement('dialog');d.id='ell-diagnostics';d.setAttribute('aria-labelledby','ed-title');
-        d.innerHTML='<div class="ed-shell"><header class="ed-header"><div><h2 id="ed-title">Diagnostics &amp; Testing</h2><p>EllipsisLM 2.9 · on-device checks</p></div><button type="button" id="ed-close">Close</button></header><div class="ed-body"><p class="ed-muted">Test the Android app without changing your stories or settings. Only synthetic prompts go to local KoboldCPP. No cloud requests or automatic uploads.</p><div class="ed-controls"><button type="button" id="ed-quick" class="ed-primary">Quick tests</button><button type="button" id="ed-full">Run all tests</button><button type="button" id="ed-endurance" class="ed-full">Fast 100-hour story (resume)</button><button type="button" id="ed-stop" class="ed-full" disabled>Stop tests</button></div><p class="ed-muted">Run all tests automatically checks the interface, storage, story engine, queue, million-word memory and live local AI. It waits for active story work and pauses optional agents. Keep Termux running. A full test includes an original live story arc and may take several minutes. The fast 100-hour option skips the other tests and generates longer blocks with inline next actions and short continuity prompts. It targets 1.2 million accepted narrative words (200 reading words/min), reports words/sec and remaining-time estimate, checks sampled quality and saves isolated checkpoints. Stop and resume anytime. It still requires many actual hours. Keep the device powered and Termux running; background Android suspension may interrupt it. It is not a guarantee of literary quality.</p><progress id="ed-progress" class="ed-progress" value="0" max="9"></progress><p id="ed-status" role="status" aria-live="polite">Ready to test.</p><section><h3 id="ed-summary">No tests run yet.</h3><div id="ed-results"></div></section><section><h3>Session performance monitor</h3><p id="ed-monitor" class="ed-muted"></p><button type="button" id="ed-refresh">Refresh monitor</button></section><p class="ed-muted">Fullscreen uses actual native system bars; other UI checks use WebView fixtures. Native keyboard, physical rotation and airplane mode cannot be triggered here. No manual checklist is required.</p><p class="ed-muted">Report contains test outcomes, model settings, device capability estimates and anonymized error and resource categories. No story text, prompts, credentials, model filename or generated text. The monitor records only queue/execution timing, prompt/output character counts and requested token budgets. Error locations are limited to bundled app script names and line numbers. No Android system logs or thermal readings.</p></div><footer class="ed-footer"><button type="button" id="ed-copy">Copy report</button><button type="button" id="ed-export" class="ed-primary">Export report</button></footer></div>';
+        d.innerHTML='<div class="ed-shell"><header class="ed-header"><div><h2 id="ed-title">Diagnostics &amp; Testing</h2><p>EllipsisLM 3.0 · local &amp; optional free cloud</p></div><button type="button" id="ed-close">Close</button></header><div class="ed-body"><p class="ed-muted">Test the Android app without changing your stories or settings. Only synthetic prompts go to local KoboldCPP unless you explicitly run the free cloud comparison. No story uploads. The comparison records the selected public cloud model ID.</p><div class="ed-controls"><button type="button" id="ed-quick" class="ed-primary">Quick tests</button><button type="button" id="ed-full">Run all tests</button><button type="button" id="ed-endurance" class="ed-full">Fast 100-hour story (resume)</button><select id="ed-endurance-target" aria-label="Short endurance word target"><option value="1000">1,000 words</option><option value="10000">10,000 words</option><option value="100000">100,000 words</option></select><button type="button" id="ed-short-endurance">Run shorter endurance (resume)</button><button type="button" id="ed-stop" class="ed-full" disabled>Stop tests</button></div><p class="ed-muted">Run all tests automatically checks the interface, storage, story engine, queue, million-word memory and live local AI. It waits for active story work and pauses optional agents. Keep Termux running. A full test includes an original live story arc and may take several minutes. The fast 100-hour option skips the other tests and generates longer blocks with inline next actions (or scripted action probes) and short continuity prompts. It targets 1.2 million accepted narrative words (200 reading words/min), reports words/sec and remaining-time estimate, checks sampled quality and saves isolated checkpoints. Stop and resume anytime. It still requires many actual hours. Keep the device powered and Termux running; background Android suspension may interrupt it. It is not a guarantee of literary quality.</p><section><h3>Compare local and free cloud AI</h3><p class="ed-muted">Optional: the same original four-turn test on your local model and an exact zero-price OpenRouter model. Free limits apply. No paid fallback. The key stays in this session and is not included in reports.</p><input type="password" id="ed-cloud-key" aria-label="OpenRouter free API key" placeholder="OpenRouter API key" autocomplete="off"><button type="button" id="ed-load-models">Load zero-price models</button><select id="ed-cloud-model" aria-label="Free cloud model"><option value="">Load models first</option></select><button type="button" id="ed-compare">Compare models</button></section><progress id="ed-progress" class="ed-progress" value="0" max="9"></progress><p id="ed-status" role="status" aria-live="polite">Ready to test.</p><section><h3 id="ed-summary">No tests run yet.</h3><div id="ed-results"></div></section><section><h3>Session performance monitor</h3><p id="ed-monitor" class="ed-muted"></p><button type="button" id="ed-refresh">Refresh monitor</button></section><p class="ed-muted">Fullscreen uses actual native system bars; other UI checks use WebView fixtures. Native keyboard, physical rotation and airplane mode cannot be triggered here. No manual checklist is required.</p><p class="ed-muted">Report contains test outcomes, model settings, device capability estimates and anonymized error and resource categories. No story text, prompts, credentials, local model filename or generated text. Free cloud comparison includes the selected public model ID. The monitor records only queue/execution timing, prompt/output character counts and requested token budgets. Error locations are limited to bundled app script names and line numbers. No Android system logs or thermal readings.</p></div><footer class="ed-footer"><button type="button" id="ed-copy">Copy report</button><button type="button" id="ed-export" class="ed-primary">Export report</button></footer></div>';
         modal=d;document.body.append(d);
-        $('close').onclick=close;$('quick').onclick=()=>run('quick');$('full').onclick=()=>run('full');$('endurance').onclick=()=>run('endurance');$('stop').onclick=()=>{controller?.abort();setStatus('Stopping after the current operation…');};
+        $('close').onclick=close;$('quick').onclick=()=>run('quick');$('full').onclick=()=>run('full');$('endurance').onclick=()=>run('endurance');
+        $('short-endurance').onclick=()=>run('endurance',{target:Number($('endurance-target').value)});
+        $('load-models').onclick=async()=>{if(running)return;$('load-models').disabled=true;try{const pane=modal,models=await timed(null,12000,sg=>EllipsisFreeModels.freeCatalog(sg));if(modal!==pane)return;$('cloud-model').replaceChildren();for(const id of models){const opt=document.createElement('option');opt.value=id;opt.textContent=id;$('cloud-model').append(opt);}setStatus(models.length?models.length+' verified zero-price text models available.':'No verified free models currently available.');}catch(e){setStatus('Could not load free catalogue: '+reason(e));}finally{if($('load-models'))$('load-models').disabled=running;}};
+        $('compare').onclick=()=>{const key=$('cloud-key').value.trim(),model=$('cloud-model').value;if(!key||!model){setStatus('Enter your OpenRouter key, load models and select one.');return;}$('cloud-key').value='';run('comparison',{key,model});};$('stop').onclick=()=>{controller?.abort();setStatus('Stopping after the current operation…');};
         $('refresh').onclick=render;$('copy').onclick=copyJSON;$('export').onclick=exportJSON;
         d.addEventListener('cancel',e=>{e.preventDefault();close();});
         render();d.showModal();$('close').focus();
     }
     observe();restore();
-    return {open,report,run,fastEndurance,checkPromptAudit,checkMapGrounding,recordRequest,recordProgression,recordImage,checkAgents,checkContext,checkText,checkChoices,checkProgression,checkMemory,checkStorage,generate,connect,countTokens,resultSummary,stop:()=>controller?.abort()};
+    return {open,report,run,fastEndurance,compareProviders,checkPromptAudit,checkMapGrounding,recordRequest,recordProgression,recordImage,checkAgents,checkContext,checkText,checkChoices,checkProgression,checkMemory,checkStorage,generate,connect,countTokens,resultSummary,stop:()=>controller?.abort()};
 })();

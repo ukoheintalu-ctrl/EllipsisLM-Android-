@@ -16,7 +16,7 @@ assert(M.wrongVoice('I initiated a scan. My systems began to fail.',meta));
 assert(!M.wrongVoice('Your lamp steadies. Mira says, “I have a reading from my sensors.” A portal opens.',meta));
 let prompt=M.render(meta,512).text;
 assert(prompt.includes('NOT Traveler')&&prompt.includes('LATEST PLAYER ACTION')&&prompt.includes('Perform a diagnostic sweep.')&&prompt.includes('portal opens'));
-assert(prompt.lastIndexOf('Perform a diagnostic sweep.')>prompt.indexOf('LAST RESOLVED SCENE')&&prompt.indexOf('Perform a diagnostic sweep.')<prompt.indexOf('LAST RESOLVED SCENE'));
+assert(prompt.indexOf('Perform a diagnostic sweep.')>prompt.indexOf('LAST RESOLVED SCENE')&&prompt.indexOf('Perform a diagnostic sweep.')===prompt.lastIndexOf('Perform a diagnostic sweep.'));
 assert(!M.repeated('The diagnostics reveal an intact drive. A portal opens beyond the station, and a distant patrol calls for contact.',meta));
 console.log('PASS: copied opening and player takeover detected; latest player action and current scene prioritized.');
 // One million words spread across 4,000 independently timestamped turns, plus user actions.

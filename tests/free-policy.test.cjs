@@ -11,13 +11,20 @@ const native={postMessage(value){ const m=JSON.parse(value); events.push(m); if(
   });
 }else if(m.action==='koboldAbort'){setImmediate(()=>this.onmessage({data:JSON.stringify({id:m.id,ok:true,detail:''})}));}}};
 class Anchor { click(){} }
-const win={fetch:async(url,init)=>{requests.push([String(url),init]);return new Response('OK');},
+const win={fetch:async(url,init)=>{requests.push([String(url),init]);if(String(url).endsWith('/api/v1/models'))return Response.json({data:[{id:'test/free:free',pricing:{prompt:'0',completion:'0',request:'0'}},{id:'test/paid:free',pricing:{prompt:'0',completion:'0.01'}},{id:'test/missing:free',pricing:{prompt:'0'}},{id:'test/no-suffix',pricing:{prompt:'0',completion:'0'}}]});return new Response('OK');},
  location:{href:'https://appassets.androidplatform.net/assets/index.html'},EllipsisNative:native,dispatchEvent(){}};
 const context=vm.createContext({window:win, URL, Request,Response,Headers,ReadableStream,AbortController,DOMException,Uint8Array,HTMLAnchorElement:Anchor,document:{addEventListener(){}},
   btoa,atob,setTimeout,clearTimeout,alert(){},navigator:{},CustomEvent:class{},console,Blob,Set,Map,JSON,Date});
 vm.runInContext(fs.readFileSync(path.join(files,'android-free.js'),'utf8'),context);
 (async()=>{
  const api='https://openrouter.ai/api/v1/chat/completions';
+ await assert.rejects(win.fetch(api,{method:'POST',body:JSON.stringify({model:'test/free:free'})}),/permitted free/);
+ const catalog=await win.EllipsisFreeModels.freeCatalog();
+ assert.deepEqual(Array.from(catalog),['test/free:free']);
+ await win.fetch(api,{method:'POST',body:JSON.stringify({model:'test/free:free',provider:{allow_fallbacks:false,max_price:{prompt:0,completion:0}}})});
+ await assert.rejects(win.fetch(api,{method:'POST',body:JSON.stringify({model:'test/paid:free'})}),/permitted free/);
+ await assert.rejects(win.fetch(api,{method:'POST',body:JSON.stringify({model:'test/free:free',provider:{max_price:{prompt:1}}})}),/permitted free/);
+ await assert.rejects(win.fetch('https://openrouter.ai:8443/api/v1/models'),/Unapproved/);
  for(const model of ['openrouter/free','openai/gpt-oss-120b:free','openai/gpt-oss-20b:free']){
   await win.fetch(api,{method:'POST',body:JSON.stringify({model,messages:[]})});
  }

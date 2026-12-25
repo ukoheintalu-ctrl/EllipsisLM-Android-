@@ -36,3 +36,6 @@
 #ell-diagnostics .ed-footer {border-bottom:0;border-top:1px solid #373b40;flex-wrap:wrap;justify-content:flex-end;padding-bottom:max(12px,env(safe-area-inset-bottom));}
 #ell-diagnostics .ed-footer button {flex:1 1 115px;}
 @media(max-width:370px){#ell-diagnostics .ed-controls{grid-template-columns:1fr}#ell-diagnostics .ed-header h2{font-size:17px;}#ell-diagnostics .ed-body{padding:9px}}
+#ell-diagnostics select,#ell-diagnostics input{display:block;width:100%;box-sizing:border-box;min-height:44px;padding:8px;color:#e6e8ea;background:#25292d;border:1px solid #495057;border-radius:6px;margin:6px 0;font:inherit;}
+#ell-diagnostics select:focus-visible,#ell-diagnostics input:focus-visible{outline:2px solid #8cc6da;outline-offset:2px;}
+#ell-diagnostics #ed-load-models,#ell-diagnostics #ed-compare{width:100%;margin:6px 0;}

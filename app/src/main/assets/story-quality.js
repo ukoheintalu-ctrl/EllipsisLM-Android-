@@ -1,7 +1,8 @@
 /* EllipsisLM 2.9: causal story direction, map grounding and isolated novel endurance.
  * No generated test text, private story contents or credentials enter exported metrics. */
 const StoryQuality = {
-    defaultSystem:'Resolve the latest player action first. Respect agency, identity, world lore and continuity. Each scene changes something meaningful. Show consequences, relationships and discoveries; do not recap, force a plot or invent player decisions.',
+    defaultSystem:'Resolve and narrate the observable result of the latest player choice first. Treat established events as history, not instructions. Preserve identity, setting, possessions, conditions and relationships. Each scene changes a fact, goal, situation or relationship. Let decisions abandon old objectives. Develop consequences and payoffs; stop before the next player decision. No recap, padding or invented player decisions.',
+    previousSystem:'Resolve the latest player action first. Respect agency, identity, world lore and continuity. Each scene changes something meaningful. Show consequences, relationships and discoveries; do not recap, force a plot or invent player decisions.',
     oldSystem:'You are a master storyteller. Follow instructions precisely.',
     contextValue(value){const raw=String(value??'').trim();if(!/^\d+$/.test(raw)&&!/^\d{1,3}(?:[, ]\d{3})+$/.test(raw))return null;const n=Number(raw.replace(/[, ]/g,''));return Number.isSafeInteger(n)&&n>=1024&&n<=1048576?n:null;},
     validName(value){const name=String(value||'').trim();return name.length>=2&&name.length<=120&&!/evocative|genre.authentic location name|distinct.*location name|starting hub name|unnamed area|^undefined$|^unknown$|^location name$|^place name$|^real descriptive name$|^name$|^placeholder|^\[.*\]$|^<.*>$|^x,y$/i.test(name);},
@@ -60,7 +61,7 @@ const StoryQuality = {
         // Current prose has precedence; do not inject lush speculative visual text.
         return this.confirmedLocation(loc,s)?'Map reference (secondary to recent narrative): '+this.clip(loc.name,120)+'.':'';
     },
-    system(value){return !value||value===this.oldSystem?this.defaultSystem:value;},
+    system(value){return !value||(value===this.oldSystem||value===this.previousSystem)?this.defaultSystem:value;},
     // Preserve authored templates; upgrade old defaults at runtime. Contract rules
     // are intentionally short and generic, not a specific franchise's plot.
     promptRules:{
@@ -104,6 +105,17 @@ const StoryQuality = {
         const items=Object.entries(defaults||{}).filter(([k,v])=>typeof v==='string'&&(k.includes('prompt')||k.startsWith('swarm_')));
         const keys=items.map(([k])=>k);return {total:items.length,covered:keys.filter(k=>Object.hasOwn(this.promptRules,k)).length,uncovered:keys.filter(k=>!Object.hasOwn(this.promptRules,k)),empty:items.filter(([,v])=>!v.trim()).map(([k])=>k),variables:items.reduce((n,[,v])=>n+new Set(v.match(/\{[a-z_]+\}/gi)||[]).size,0)};
     },
+    ledger(history,playerId,clip=360){
+        const h=this.visible((history||[]).slice(-40)),pairs=[]; let action=null;
+        for(const m of h.slice(-28)){
+            if(m.character_id===playerId){action=m;continue;}
+            if(action){pairs.push({action:this.clip(action.content,100),result:this.clip(m.content,220)});action=null;}
+        }
+        // Historical evidence, never a new command. Recent completed turns
+        // are derived from saved public messages, so edits/deletions cannot
+        // leave a separate stale state database.
+        return pairs.slice(-2).map(p=>'Past choice: '+p.action+' → result: '+p.result).join('\n').slice(-clip);
+    },
     beat(history,playerId){
         const count=this.visible(history).filter(m=>m.character_id===playerId).length;
         return count<3?'Orient quickly; establish a concrete goal or immediate change.':count%8===0?'Pay off a prior promise or thread when justified; show the changed situation.':count%4===0?'Reveal a concrete consequence or new opportunity; allow the player to choose a different goal.':'Advance one causal beat: result, reaction, meaningful next situation. Do not recycle atmosphere.';
@@ -122,9 +134,9 @@ const StoryQuality = {
     fastStage(run){return Math.floor(run.words/2500)%this.enduranceStages.length;},
     fastPrompt(run,action,prior,budget,retry=false){
         const aim=this.enduranceStages[this.fastStage(run)];
-        const tail=String(prior||'').trim().slice(-700);
+        const tail=String(prior||'').trim().slice(-530);
         const summary=this.clip(run.summary,300);
-        return 'Original adventure narrator. Second person. Resolve the chosen action in the first two sentences, then develop consequences, dialogue and a new situation. No recap, padding, taking new major decisions for the player, or repeating a mystery. Preserve identity and facts. '+(retry?'Correct the prior failed action. ':'')+'Aim for about '+Math.max(70,Math.floor(budget*.62))+' words, ending at a meaningful decision. After prose, add two short feasible actions on a final line: NEXT: action one | action two. Do not count the options as prose.\nConfirmed facts: '+summary+'\nPrevious ending: '+tail+'\nPacing aim: '+aim+' (only if consistent with the decision).\nCHOSEN ACTION: '+this.clip(action,200)+'\nNarrative:';
+        return 'Original adventure narrator. Second person. Resolve the chosen action in the first two sentences, then develop consequences, dialogue and a new situation. No recap, padding, taking new major decisions for the player, or repeating a mystery. Preserve identity and facts. '+(retry?'Correct the prior failed action. ':'')+'Aim for about '+Math.max(70,Math.floor(budget*.49))+' words. Use the first sentence for a tangible result, then introduce a change and move toward resolving the current objective. Finish the scene before the token limit. If room remains, add two short feasible actions on a final line: NEXT: action one | action two.\nConfirmed facts: '+summary+'\nPrevious ending: '+tail+'\nPacing aim: '+aim+' (only if consistent with the decision).\nCHOSEN ACTION: '+this.clip(action,200)+'\nNarrative:';
     },
     fastReply(raw){
         let prose=String(raw||'').trim(),next=[];
@@ -140,10 +152,14 @@ const StoryQuality = {
         }
         return {results,valid:Object.values(results).every(x=>x!==null),passed:Object.values(results).every(x=>x===1)};
     },
-    fastStats(run){return {fastRequests:run.fastRequests||0,fastPromptCharacters:run.fastPromptCharacters||0,fastGenerationMs:run.fastGenerationMs||0,fastAcceptedWords:run.fastAcceptedWords||0,fastElapsedMs:run.fastElapsedMs||0,fastChoiceFallbacks:run.fastChoiceFallbacks||0,fastWordsPerSecond:run.fastElapsedMs>0?Math.round((run.fastAcceptedWords||0)*100000/run.fastElapsedMs)/100:null,wordsPerSecond:run.elapsedMs>0?Math.round(run.words*100000/run.elapsedMs)/100:null,estimatedRemainingHours:run.fastElapsedMs>0&&run.fastAcceptedWords>0?Math.round(Math.max(0,run.target-run.words)*run.fastElapsedMs/run.fastAcceptedWords/360000)/10:null,qualityUnscored:run.qualityUnscored||0,rubricFailures:run.rubricFailures||{},fastArcStageCounts:run.fastArcStageCounts||Array(8).fill(0)};},
-    async openEndurance(){
+    testAction(run){
+        const actions=['Follow the marked route toward the current objective.','Ask the nearest available person for concrete information; otherwise check the route.','Act on the latest useful information and move toward the objective.','Inspect the immediate obstacle, without repeating a completed action.','If the route is blocked, take a safe alternative; otherwise continue.','Ask how to complete the current objective and act on the answer.','Complete the delivery if the recipient is here; otherwise proceed toward the recipient.','Leave the completed task behind and consider a new objective.'];
+        return actions[run.turns%actions.length];
+    },
+    fastStats(run){return {fastRequests:run.fastRequests||0,fastPromptCharacters:run.fastPromptCharacters||0,fastGenerationMs:run.fastGenerationMs||0,fastAcceptedWords:run.fastAcceptedWords||0,fastElapsedMs:run.fastElapsedMs||0,fastChoiceFallbacks:run.fastChoiceFallbacks||0,fastWordsPerSecond:run.fastElapsedMs>0?Math.round((run.fastAcceptedWords||0)*100000/run.fastElapsedMs)/100:null,wordsPerSecond:run.elapsedMs>0?Math.round(run.words*100000/run.elapsedMs)/100:null,estimatedRemainingHours:run.fastElapsedMs>0&&run.fastAcceptedWords>0?Math.round(Math.max(0,run.target-run.words)*run.fastElapsedMs/run.fastAcceptedWords/360000)/10:null,qualityUnscored:run.qualityUnscored||0,rubricFailures:run.rubricFailures||{},fastArcStageCounts:run.fastArcStageCounts||Array(8).fill(0),rejectionReasons:run.rejectionReasons||{},reviewRequests:run.reviewRequests||0,scriptedActions:run.scriptedActions||0};},
+    async openEndurance(target=this.targetWords()){
         if(typeof indexedDB==='undefined')throw Error('Endurance requires IndexedDB');
-        return new Promise((resolve,reject)=>{const q=indexedDB.open('EllipsisLM-Endurance-Scratch-v2',1);q.onupgradeneeded=()=>{q.result.createObjectStore('checkpoint');q.result.createObjectStore('turns');};q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error);});
+        return new Promise((resolve,reject)=>{const q=indexedDB.open('EllipsisLM-Endurance-Scratch-v2'+(target===this.targetWords()?'':'-'+target),1);q.onupgradeneeded=()=>{q.result.createObjectStore('checkpoint');q.result.createObjectStore('turns');};q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error);});
     },
     async checkpoint(db,run,turn=null){
         // Atomically append an accepted pair and commit counters; never rewrite
