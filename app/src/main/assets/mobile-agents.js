@@ -7,6 +7,12 @@ const MobileAgents = {
     enabled(s,agent) { const f=this.flags(s); return agent==='turnAnalysis' ? f.analysis||f.stats||f.journal : agent==='event'?GenerationOptions.chance(s.event_master_probability)>0:agent==='visual'||agent==='visualManual'?GenerationOptions.visualEnabled(s,agent==='visualManual'):!agent || f[agent]!==false; },
     current(key,agent) { const s=this.state(); return !!s && this.key(s)===key && this.enabled(s,agent); },
     publicMessages(history) { return (history||[]).filter(m=>m&&m.type==='chat'&&!m.isHidden&&!m.exclusive_to_char_id); },
+    recentPublic(history,limit=6){
+        const result=[],h=history||[];for(let i=h.length-1;i>=0&&result.length<limit;i--){
+            const m=h[i];if(m&&m.type==='chat'&&!m.isHidden&&!m.exclusive_to_char_id)result.push(m);
+        }
+        return result.reverse();
+    },
     clock() { return typeof performance!=='undefined'&&typeof performance.now==='function'?performance.now():Date.now(); },
     recordTiming(j,started,outcome,options,result) {
         // Diagnostic telemetry is strictly numeric/category-only and never affects scheduling.
@@ -34,6 +40,7 @@ const MobileAgents = {
             signal?.addEventListener('abort',cancel,{once:true});
             try{const res=await fetch(origin+path,{signal:ctrl.signal});if(res.ok){const data=await res.json(),n=Number(data?.value??data?.max_context_length);if(Number.isInteger(n)&&n>=1024&&n<=1048576){this.setServerContext(s,n,source);return {value:n,source};}}}catch{}finally{clearTimeout(timer);signal?.removeEventListener('abort',cancel);}
         }
+        if(signal?.aborted)throw new DOMException('Aborted','AbortError');
         this.serverContexts.set(origin,{value:null,source:'unverified',until:Date.now()+60000});
         return {value:null,source:'unverified'};
     },
@@ -168,7 +175,7 @@ const MobileAgents = {
         const count=state.messageCounter||0,local=state.apiProvider==='koboldcpp';
         if(!count||this.periodicRunning.has(key))return;
         if(local?count-(this.periodic.get(key)||0)<6:count%6!==0||this.periodic.get(key)===count)return;
-        const recent=this.publicMessages(state.chat_history).slice(-6);
+        const recent=this.recentPublic(state.chat_history,6);
         if(!recent.length)return;
         // Start after a committed AI scene, never while the player's new action
         // is being saved and foreground generation is about to begin.
