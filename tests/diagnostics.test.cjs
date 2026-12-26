@@ -39,10 +39,11 @@ ctx.fetch=async (url,options)=>{
     assert(url.startsWith('http://127.0.0.1:5001/'));
     if(url.endsWith('/api/extra/true_max_context_length'))return Response.json({value:allocated});
     if(url.endsWith('/v1/models'))return Response.json({data:[{id:modelId}]});
-    if(url.endsWith('/api/extra/tokencount'))return Response.json({value:20});
+    if(url.endsWith('/api/extra/tokencount')){const t=JSON.parse(options.body).prompt;return Response.json({value:t.startsWith('Historical records.')?Math.ceil(t.length/4):20});}
     const body=JSON.parse(options.body);assert(!body.messages[0].content.includes('PRIVATE_'));assert(body.max_tokens<=2048);
     const prompt=body.messages[0].content;
     if(swapAfter>0&&--swapAfter===0)modelId='koboldcpp/L3-8B-Stheno-v3.2-Q4_K_M';
+    if(prompt.startsWith('Historical records.'))return Response.json({choices:[{message:{content:'LIME-74\nCopper compass\nLantern Bridge'},finish_reason:'stop'}]});
     if(prompt.includes('Review only the supplied synthetic interactive story'))return Response.json({choices:[{message:{content:'A: 1 B: 1 C: 1 D: 1'},finish_reason:'stop'}]});
     const ferry=[
       ['Ask Mira exactly','Mira points to the north pier. “The missing red parcel is at the freight shed there,” she says. “Follow the paved quay past the ticket booth. Joren can identify it for you.” She returns the map to the counter and waits for your response.'],
@@ -62,7 +63,7 @@ const guardSource=fs.readFileSync(path.join(dir,'android-free.js'),'utf8'),regis
 vm.runInContext(registry+'\nthis.localProfiles=localProfiles;this.localModelProfile=localModelProfile;',ctx);
 ctx.AndroidFree={localProfiles:ctx.localProfiles,localModelProfile:ctx.localModelProfile,verifyLocalModel:async signal=>{const r=await ctx.fetch('http://127.0.0.1:5001/v1/models',{signal});return (await r.json()).data[0].id;}};
 (async()=>{
-    assert.equal(D.checkAgents().metrics.generationCombinations,3840);assert.equal(D.checkContext().status,'warn');fixture.koboldcpp_context_size=53248;assert.equal(D.checkContext().status,'warn');assert.equal(D.checkContext().metrics.appContextCeiling,16384);fixture.koboldcpp_context_size=4096;
+    assert.equal(D.checkAgents().metrics.generationCombinations,3840);assert.equal(D.checkContext().status,'warn');fixture.koboldcpp_context_size=53248;assert.equal(D.checkContext().status,'warn');assert.equal(D.checkContext().metrics.appContextCeiling,32768);fixture.koboldcpp_context_size=4096;
     assert.equal(D.checkText().status,'pass');assert.equal(D.checkChoices().status,'pass');assert.equal(D.checkProgression().status,'pass');
     console.log('PASS: 256 agent combinations, 3,840 length/style combinations, narrative advancement, completion, encoding and actual choice parser.');
     const quick=await D.checkMemory(false,new AbortController().signal);assert.equal(quick.metrics.messages,150);
@@ -147,6 +148,11 @@ ctx.AndroidFree={localProfiles:ctx.localProfiles,localModelProfile:ctx.localMode
     console.log('PASS: explicit comparison, same scenario, fixed zero-price provider, credential redaction, quota failure without fallback.');
     ctx.fetch=originalFetch;
     const profiles=[['fast','koboldcpp/qwen2.5-3b-instruct-q4_k_m'],['balanced','koboldcpp/Qwen3-4B-Instruct-2507-Q4_K_M.gguf'],['storytelling','koboldcpp/L3-8B-Stheno-v3.2-Q4_K_M']];
+    assert(D.ferryFactIssue('The red parcel is locked in a steel cabinet behind Mira’s desk, accessible only with the ferry pass you hold. You need to go to the north pier.',0));
+    assert(D.ferryFactIssue('Mira says the parcel is at the north pier. She hands you the ferry pass, its blue seal gleaming.',0));
+    assert(D.ferryFactIssue('Joren says the red parcel was never delivered and burned at the loading dock two days ago.',3));
+    assert(D.ferryFactIssue('The burly fisherman says the red parcel was sent with Finn to the mainland.',3));
+    assert.equal(D.ferryFactIssue('Joren points to the red parcel. The label matches your description.',3),'');
     let first=null;
     for(const [key,id] of profiles){
         modelId=id;benchmarkPrompts=[];await D.run('localBenchmark');
@@ -159,16 +165,16 @@ ctx.AndroidFree={localProfiles:ctx.localProfiles,localModelProfile:ctx.localMode
         assert.equal(JSON.stringify(fixture),frozen);
     }
     assert.equal(D.report().localModelComparison.records.length,3);
-    const saved=storage.get('ellipsislm-local-model-bench-v1');
+    const saved=storage.get('ellipsislm-local-model-bench-v2');
     assert(saved.includes('Mira points to the north pier'));
     // Restore independently of the most recent generic diagnostics report.
     vm.runInContext(source.replace('const Diagnostics =','const RestoredDiagnostics =')+'\nthis.D2=RestoredDiagnostics;',ctx);
     assert.equal(ctx.D2.report().localModelComparison.records.length,3);
-    allocated=8192;await D.run('localBenchmark');assert.equal(D.report().testRun.results.find(x=>x.id==='localBenchmark').status,'fail');assert.equal(storage.get('ellipsislm-local-model-bench-v1'),saved);
+    allocated=8192;modelId=profiles[1][1];await D.run('localBenchmark');assert.equal(D.report().testRun.results.find(x=>x.id==='localBenchmark').status,'pass');assert.equal(D.report().localModelComparison.records.length,4);assert(D.report().localModelComparison.records.some(x=>x.contextTokens===8192&&x.recall.status==='pass'));const savedWide=storage.get('ellipsislm-local-model-bench-v2');
     allocated=4096;modelId=profiles[1][1];swapAfter=1;
-    await D.run('localBenchmark');assert.equal(D.report().testRun.results.find(x=>x.id==='localBenchmark').status,'fail');assert.equal(storage.get('ellipsislm-local-model-bench-v1'),saved);
+    await D.run('localBenchmark');assert.equal(D.report().testRun.results.find(x=>x.id==='localBenchmark').status,'fail');assert.equal(storage.get('ellipsislm-local-model-bench-v2'),savedWide);
     assert.equal(M.snapshot().diagnosticLock,false);
-    console.log('PASS: all three profiles, fixed identical eight-turn comparison, speed and self-review metrics, storage across restarts, private story excluded, context mismatch and mid-run model switch rejected.');
+    console.log('PASS: all three profiles, fixed identical eight-turn comparison, speed and self-review metrics, storage across restarts, private story excluded, separate context results and mid-run model switch rejected.');
     for(const match of html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi))if(match[1].trim())new vm.Script(match[1]);
     console.log('PASS: actual packaged inline JavaScript syntax and both diagnostics entry points.');
 })().catch(e=>{console.error(e);process.exitCode=1;});

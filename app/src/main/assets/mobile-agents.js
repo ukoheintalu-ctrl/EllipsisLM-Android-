@@ -29,9 +29,9 @@ const MobileAgents = {
     setServerContext(s,n,source='allocated'){if(Number.isInteger(n)&&n>=1024&&n<=1048576)this.serverContexts.set(this.contextOrigin(s),{value:n,source,until:Date.now()+60000});},
     contextLimit(s){
         const parsed=typeof StoryQuality!=='undefined'?StoryQuality.contextValue(s?.koboldcpp_context_size):Number(s?.koboldcpp_context_size);
-        const configured=Math.max(1024,Math.min(16384,parsed||4096));
+        const configured=Math.max(1024,Math.min(32768,parsed||4096));
         const known=this.serverContexts.get(this.contextOrigin(s));
-        return known?.until>Date.now()&&known.value?Math.min(configured,known.value):Math.min(configured,4096);
+        return known?.until>Date.now()&&known.value&&known.source==='allocated'?Math.min(configured,known.value):Math.min(configured,4096);
     },
     async probeContext(s,signal){
         const origin=this.contextOrigin(s);if(!origin||typeof fetch!=='function')return {value:null,source:'unverified'};

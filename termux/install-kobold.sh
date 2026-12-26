@@ -1,5 +1,5 @@
 #!/data/data/com.termux/files/usr/bin/bash
-# EllipsisLM 3.3: three allowlisted, checksum-pinned local GGUF profiles.
+# EllipsisLM 3.4: three allowlisted, checksum-pinned local GGUF profiles.
 set -euo pipefail
 if [ "$(uname -o)" != "Android" ] || [ -z "${PREFIX:-}" ]; then
   echo 'Run this script in Termux on Android, not a PC.' >&2; exit 1
@@ -29,6 +29,9 @@ case "$profile" in
     SIZE='4.92 GB';;
   *) echo 'Valid profiles: fast, balanced, storytelling.' >&2; exit 1;;
 esac
+context="${2:-4096}"
+case "$context" in 4096|8192|16384|32768) ;; *) echo 'Context must be 4096, 8192, 16384 or 32768.' >&2; exit 1;; esac
+if [ "$profile" = storytelling ] && [ "$context" -gt 8192 ]; then echo 'Stheno is limited to 8192 by this launcher. Use Qwen for larger contexts.' >&2; exit 1; fi
 MODEL="$ROOT/models/$FILE"
 echo "Selected: $profile — $FILE (~$SIZE). Only this model will download."
 echo 'Use Wi-Fi, leave enough storage (at least 7 GB free for Stheno), and keep Termux open. No old models or stories are deleted.'
@@ -75,6 +78,9 @@ case "$profile" in
   storytelling) FILE=L3-8B-Stheno-v3.2-Q4_K_M.gguf; SHA=8e98c1953f9c04e060fd9640bbe866685c844363a2360f09099b79c6c9195fc4;;
   *) echo 'Valid profiles: fast, balanced, storytelling.' >&2; exit 1;;
 esac
+context="${2:-$(cat "$ROOT/context-$profile" 2>/dev/null || echo 4096)}"
+case "$context" in 4096|8192|16384|32768) ;; *) echo 'Context must be 4096, 8192, 16384 or 32768.' >&2; exit 1;; esac
+if [ "$profile" = storytelling ] && [ "$context" -gt 8192 ]; then echo 'Stheno is limited to 8192 by this launcher. Use Qwen for larger contexts.' >&2; exit 1; fi
 MODEL="$ROOT/models/$FILE"
 if [ ! -s "$MODEL" ] || [ "$(cat "$MODEL.verified" 2>/dev/null || true)" != "$SHA" ]; then
   echo "Profile $profile has not been installed and verified. Run the new setup script with $profile first." >&2; exit 1
@@ -83,9 +89,10 @@ if command -v curl >/dev/null && curl -fsS --connect-timeout 2 --max-time 4 http
   echo 'Another model is running. Stop it with Ctrl+C before switching.' >&2; exit 1
 fi
 printf '%s\n' "$profile" > "$ROOT/active-profile.new"; mv "$ROOT/active-profile.new" "$ROOT/active-profile"
+printf '%s\n' "$context" > "$ROOT/context-$profile"
 cd "$ROOT/koboldcpp"
-echo "Starting $profile — $FILE, 4096 context, ${ELLIPSIS_THREADS:-4} CPU threads."
-LD_LIBRARY_PATH="$PREFIX/lib" exec python koboldcpp.py --model "$MODEL" --host 127.0.0.1 --port 5001 --contextsize 4096 --threads "${ELLIPSIS_THREADS:-4}"
+echo "Starting $profile — $FILE, $context context, ${ELLIPSIS_THREADS:-4} CPU threads."
+LD_LIBRARY_PATH="$PREFIX/lib" exec python koboldcpp.py --model "$MODEL" --host 127.0.0.1 --port 5001 --contextsize "$context" --threads "${ELLIPSIS_THREADS:-4}"
 LAUNCH
 chmod +x "$HOME/start-ellipsislm-kobold.sh.new"
 mv "$HOME/start-ellipsislm-kobold.sh.new" "$HOME/start-ellipsislm-kobold.sh"
@@ -96,6 +103,6 @@ if [ "$profile" != fast ] && [ -s "$OLD" ] && [ ! -f "$OLD.verified" ]; then
     printf '%s\n' '626b4a6678b86442240e33df819e00132d3ba7dddfe1cdc4fbb18e0a9615c62d' > "$OLD.verified"
   fi
 fi
-echo "Verified $profile installed. Restart with: bash ~/start-ellipsislm-kobold.sh $profile"
+echo "Verified $profile installed. Restart with: bash ~/start-ellipsislm-kobold.sh $profile $context"
 echo 'Keep Termux running, then select Local KoboldCPP in EllipsisLM.'
-bash "$HOME/start-ellipsislm-kobold.sh" "$profile"
+bash "$HOME/start-ellipsislm-kobold.sh" "$profile" "$context"

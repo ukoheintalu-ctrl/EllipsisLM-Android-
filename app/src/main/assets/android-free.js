@@ -91,13 +91,29 @@
     async function checkLocalProfile(button){
         const panel=button.closest('[data-local-model-panel]'),output=panel?.querySelector('[data-local-model-status]');
         if(!output)return;button.disabled=true;output.textContent='Checking Termux…';
-        try{const id=await verifyLocalModel();const active=localModelProfile(id);output.textContent='Running: '+active.label+' — '+active.name+'.';}
+        try{const id=await verifyLocalModel();const active=localModelProfile(id);const probe=await MobileAgents.probeContext({koboldcpp_url:'http://127.0.0.1:5001'});output.textContent='Running: '+active.label+' — '+active.name+'. '+(probe.source==='allocated'?'Allocated context: '+probe.value.toLocaleString()+' tokens.':'Server capacity not verified; safe fallback is 4096.');}
         catch(e){output.textContent=e.message;}finally{button.disabled=false;}
     }
+    async function applyLocalContext(button){
+        const panel=button.closest('[data-local-model-panel]'),output=panel?.querySelector('[data-local-model-status]');
+        if(!output)return;button.disabled=true;
+        try{
+            const active=localModelProfile(await verifyLocalModel()),probe=await MobileAgents.probeContext({koboldcpp_url:'http://127.0.0.1:5001'});
+            if(probe.source!=='allocated'||!probe.value)throw Error('Cannot verify allocated capacity. No settings changed.');
+            const n=Math.min(active.key==='storytelling'?8192:32768,probe.value);
+            StateManager.data.globalSettings.koboldcpp_context_size=n;
+            if(typeof ReactiveStore!=='undefined'&&ReactiveStore.state)ReactiveStore.state.koboldcpp_context_size=n;
+            const input=document.getElementById('koboldcpp-context-size-input');if(input)input.value=n;
+            StateManager.saveGlobalSettings();
+            output.textContent='App context set to '+n.toLocaleString()+' tokens; server allocated '+probe.value.toLocaleString()+'.';
+        }catch(e){output.textContent=e.message;}finally{button.disabled=false;}
+    }
     function localProfileCommand(button,install){
-        const key=button.closest('[data-local-model-panel]')?.querySelector('select')?.value;
+        const panel=button.closest('[data-local-model-panel]'),key=panel?.querySelector('select')?.value;
+        const context=Number(panel?.querySelector('[data-local-context]')?.value||4096);
         if(!Object.prototype.hasOwnProperty.call(localProfiles,key))return;
-        return copy(install?'bash ~/storage/downloads/kobold-install-profiles.sh '+key:'bash ~/start-ellipsislm-kobold.sh '+key);
+        if(![4096,8192,16384,32768].includes(context)||(key==='storytelling'&&context>8192)){const output=panel?.querySelector('[data-local-model-status]');if(output)output.textContent='Choose 4096 or 8192 for Stheno.';return;}
+        return copy((install?'bash ~/storage/downloads/kobold-install-profiles.sh ':'bash ~/start-ellipsislm-kobold.sh ')+key+' '+context);
     }
     async function verifyLocalModel(signal){
         if(signal?.aborted)throw new DOMException('Aborted','AbortError');
@@ -259,6 +275,6 @@
         walk(result);return result;
     }
     window.EllipsisFreeModels=Object.freeze({models:allowed,assertAllowed,connect,freeCatalog});
-    window.AndroidFree=Object.freeze({call,copy,external,speak,stopSpeech,makeAmbient,sanitizeBackup,validBody,downloadInstaller,verifyLocalModel,isRequiredLocalModel,localProfiles,localModelProfile,checkLocalProfile,localProfileCommand});
+    window.AndroidFree=Object.freeze({call,copy,external,speak,stopSpeech,makeAmbient,sanitizeBackup,validBody,downloadInstaller,verifyLocalModel,isRequiredLocalModel,localProfiles,localModelProfile,checkLocalProfile,localProfileCommand,applyLocalContext});
     window.EllipsisInstall=Object.freeze({install:()=>alert('EllipsisLM is already installed as an Android app.')});
 })();

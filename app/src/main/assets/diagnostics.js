@@ -4,14 +4,14 @@
  */
 const Diagnostics = (() => {
     'use strict';
-    const VERSION='3.3-android', BASE='http://127.0.0.1:5001', KEY='ellipsislm-diagnostics-last-v1';
-    const LOCAL_BENCH_KEY='ellipsislm-local-model-bench-v1', LOCAL_BENCH_SUITE='station-and-ferry-v1';
+    const VERSION='3.4-android', BASE='http://127.0.0.1:5001', KEY='ellipsislm-diagnostics-last-v1';
+    const LOCAL_BENCH_KEY='ellipsislm-local-model-bench-v2', LOCAL_BENCH_SUITE='station-and-ferry-v2';
     let localBench={};
     try{const saved=JSON.parse(localStorage.getItem(LOCAL_BENCH_KEY)||'null');if(saved?.suite===LOCAL_BENCH_SUITE&&saved.records&&typeof saved.records==='object')localBench=saved.records;}catch{}
     const scriptNames=['index.html','android-free.js','mobile-edition.js','world-discovery.js','reader-flow.js','mobile-agents.js','generation-options.js','story-memory.js','reader-desk.js','diagnostics.js','pollinations-free.js','reading-screen.js','story-quality.js'];
     const agentNames=['turnAnalysis','stats','journal','knowledge','persona','choices','text','director','event','eventManual','visual','visualManual','casting','map','mapNpc','mapDetail'];
     const lengths=['normal','short','medium','long','novel'],styles=['normal','prose','roleplay'];
-    const epoch=Date.now(),runtime={requests:[],errors:[],progression:[],images:[]};
+    const epoch=Date.now(),runtime={requests:[],errors:[],progression:[],images:[],contexts:[]};
     const now=()=>performance.now(),ms=n=>Math.max(0,Math.round(n)),wait=()=>new Promise(r=>setTimeout(r,0));
     const status=(state,detail,metrics={})=>({status:state,detail,metrics});
     const fail=(code)=>{const e=new Error('Diagnostic check failed');e.diagnosticCode=code;throw e;};
@@ -27,12 +27,13 @@ const Diagnostics = (() => {
     const $=id=>modal?.querySelector('#ed-'+id);
     function state(){try{return StateManager.getState()||{};}catch{return {};}}
     function settings(){
-        const s=state();let profile='unknown',maxOutput=null,finish=null;
-        const configuredContext=finite(Number(s.koboldcpp_context_size));
-        const appContextCeiling=s.apiProvider==='koboldcpp'?Math.max(1024,Math.min(16384,typeof StoryQuality!=='undefined'?(StoryQuality.contextValue(configuredContext)||4096):(configuredContext||4096))):null;
-        const effectiveStoryContext=s.apiProvider==='koboldcpp'?Math.min(appContextCeiling,serverContext||4096):null;
+        const active=state(),g=StateManager.data?.globalSettings||{},s={...g,...active};let profile='unknown',maxOutput=null,finish=null;
+        const local=s.apiProvider==='koboldcpp'||(!active.apiProvider&&!!activeLocalModel);
+        const configuredContext=local?(StoryQuality.contextValue(s.koboldcpp_context_size)||4096):null;
+        const appContextCeiling=local?Math.max(1024,Math.min(32768,typeof StoryQuality!=='undefined'?(StoryQuality.contextValue(configuredContext)||4096):(configuredContext||4096))):null;
+        const effectiveStoryContext=local?Math.min(appContextCeiling,(serverContextSource==='allocated'?serverContext:null)||4096):null;
         try{profile=safeEnum(MobileEdition.profile(),['fast','balanced','full']);const g=StateManager.data.globalSettings;maxOutput=finite(Number(g.readerMaxTokens||768));finish=g.finishStorySentences!==false;}catch{}
-        return {localModel:activeLocalModel?.id||null,localModelProfile:activeLocalModel?.key||null,provider:safeEnum(s.apiProvider,['koboldcpp','openrouter','gemini','custom','lmstudio','nanogpt']),profile,responseLength:safeEnum(s.responseLength,lengths,'normal'),responseStyle:safeEnum(s.responseStyle,styles,'normal'),contextTokens:configuredContext,appContextCeiling,serverContextVerified:serverContext!==null,serverContextTokens:serverContext,serverContextSource,effectiveStoryContext,maxStoryOutputTokens:maxOutput,finishSentences:finish,agents:typeof MobileAgents!=='undefined'?MobileAgents.flags(s):{},eventChance:GenerationOptions.chance(s.event_master_probability),visualChance:GenerationOptions.chance(s.visual_master_probability),activeHistoryMessages:Array.isArray(s.chat_history)?s.chat_history.length:0};
+        return {localModel:activeLocalModel?.id||null,localModelProfile:activeLocalModel?.key||null,provider:safeEnum(local?'koboldcpp':s.apiProvider,['koboldcpp','openrouter','gemini','custom','lmstudio','nanogpt']),profile,responseLength:safeEnum(s.responseLength,lengths,'normal'),responseStyle:safeEnum(s.responseStyle,styles,'normal'),contextTokens:configuredContext,diagnosticContextTokens:serverContextSource==='allocated'?serverContext:null,appContextCeiling,serverContextVerified:serverContextSource==='allocated',serverContextTokens:serverContext,serverContextSource,effectiveStoryContext,maxStoryOutputTokens:maxOutput,finishSentences:finish,agents:typeof MobileAgents!=='undefined'?MobileAgents.flags(s):{},eventChance:GenerationOptions.chance(s.event_master_probability),visualChance:GenerationOptions.chance(s.visual_master_probability),activeHistoryMessages:Array.isArray(s.chat_history)?s.chat_history.length:0};
     }
     function device(){
         const ua=navigator.userAgent||'';
@@ -74,8 +75,12 @@ const Diagnostics = (() => {
             promptCharacters:n(data.promptCharacters),outputCharacters:n(data.outputCharacters),requestedMaxTokens:n(data.requestedMaxTokens)
         });
     }
+    function recordContext(d){
+        const numeric=n=>finite(n)===null?null:ms(n);
+        retain(runtime.contexts,{contextTokens:numeric(d.contextTokens),promptTokens:numeric(d.promptTokens),source:safeEnum(d.source,['tokenizer','estimate']),reservedOutputTokens:numeric(d.reservedOutputTokens),templateReserve:numeric(d.templateReserve),promptCharacters:numeric(d.promptCharacters),sections:Object.fromEntries(['system','cast','context','lore','memory','history','anchor'].map(k=>[k,numeric(d.sections?.[k])]))});
+    }
     function recordProgression(outcome,issue){
-        const issues=['repeated-opening','player-voice','unrequested-action','shutdown-unresolved','reset-unresolved','retreat-unresolved','readiness-unresolved','continuity-contradiction','stream-timeout','transport-interrupted','recycled-scene','empty','incomplete','author-approved','other'];
+        const issues=['repeated-opening','player-voice','unrequested-action','shutdown-unresolved','reset-unresolved','retreat-unresolved','readiness-unresolved','continuity-contradiction','stream-timeout','transport-interrupted','recycled-scene','empty','incomplete','author-approved','underdeveloped','opening-unresolved','location-unresolved','location-contradiction','forbidden-action','other'];
         retain(runtime.progression,{outcome:safeEnum(outcome,['accepted','rejected','recovered','failed','salvaged','review','approved']),issue:issue?safeEnum(issue,issues):null,seconds:Math.round((Date.now()-epoch)/1000)});
     }
     function recordImage(data){
@@ -99,7 +104,7 @@ const Diagnostics = (() => {
         }catch{}
     }
     function report(){
-        return {schema:1,appVersion:VERSION,exportedAt:new Date().toISOString(),testRun:last,localModelComparison:{suite:LOCAL_BENCH_SUITE,records:benchmarkReports()},currentDevice:device(),currentSettings:settings(),runtimeSinceWebViewOpen:{requestTimings:runtime.requests.slice(),errorCategories:runtime.errors.slice(),progression:runtime.progression.slice(),imageRequests:runtime.images.slice(),scheduler:MobileAgents.snapshot()},limitations:['Live tests are synthetic and do not alter your story. The endurance run stores its original synthetic transcript in a separate diagnostic IndexedDB; exports include only aggregate metrics. The quality rubric is model-based and heuristic, not a comparison or reconstruction of published books.','Million-word stress uses isolated memory; storage smoke uses a separate database.','Fullscreen checks actual Android system-bar visibility and inset geometry. Layout, composer, rotation and offline checks exercise WebView fixtures and bundled assets, not physical keyboard, Android radio switches or physical rotation/resume.','Image checks decode a bundled fixture; actual free-provider image requests are measured separately, not generated by diagnostics.','Local model comparison uses two fixed original scenarios, an identical 4096-token context allocation, 192-token generation cap, temperature 0.15 and the same validators. Each model follows its own generated history. The model reviews its own synthetic excerpt; self-ratings are not independent literary scores. Synthetic samples stay on-device and are excluded from report exports.','No native system logs, temperature, battery drain or total RAM are captured.']};
+        return {schema:1,appVersion:VERSION,exportedAt:new Date().toISOString(),testRun:last,localModelComparison:{suite:LOCAL_BENCH_SUITE,records:benchmarkReports()},currentDevice:device(),currentSettings:settings(),runtimeSinceWebViewOpen:{requestTimings:runtime.requests.slice(),contextUsage:runtime.contexts.slice(),errorCategories:runtime.errors.slice(),progression:runtime.progression.slice(),imageRequests:runtime.images.slice(),scheduler:MobileAgents.snapshot()},limitations:['Live tests are synthetic and do not alter your story. The endurance run stores its original synthetic transcript in a separate diagnostic IndexedDB; exports include only aggregate metrics. The quality rubric is model-based and heuristic, not a comparison or reconstruction of published books.','Million-word stress uses isolated memory; storage smoke uses a separate database.','Fullscreen checks actual Android system-bar visibility and inset geometry. Layout, composer, rotation and offline checks exercise WebView fixtures and bundled assets, not physical keyboard, Android radio switches or physical rotation/resume.','Image checks decode a bundled fixture; actual free-provider image requests are measured separately, not generated by diagnostics.','Local model comparison uses two fixed original scenarios, an identical 4096-token context allocation, 192-token generation cap, temperature 0.15 and the same validators. Each model follows its own generated history. The model reviews its own synthetic excerpt; self-ratings are not independent literary scores. Synthetic samples stay on-device and are excluded from report exports.','No native system logs, temperature, battery drain or total RAM are captured.']};
     }
     function checkUi(){
         const ids=['chat-window','chat-input','primary-action-btn','regen-btn','response-options-container','mobile-menu','diagnostics-menu','story-library-modal','graphite-reader-rail','reader-desk-trigger','settings-modal','dm-inbox-btn','reading-fullscreen-button'];
@@ -250,12 +255,13 @@ const Diagnostics = (() => {
     }
     function checkContext(){
         const config=settings();
-        if(config.provider!=='koboldcpp')return status('warn','Current provider is not KoboldCPP; local context setting does not apply.');
+        if(config.provider!=='koboldcpp')return status(serverContextSource==='allocated'?'pass':'warn','Diagnostic connects to local KoboldCPP independently of the active story provider.',{serverContextTokens:serverContext,serverContextVerified:serverContextSource==='allocated'});
+        if(!state().apiProvider&&serverContextSource==='allocated')return status('pass','Local diagnostic capacity verified; no active story provider to compare.',{serverContextTokens:serverContext,diagnosticContextTokens:serverContext,configuredContextTokens:config.contextTokens});
         const actual=config.contextTokens,ceiling=config.appContextCeiling;
-        const metrics={configuredContextTokens:actual,appContextCeiling:ceiling,effectiveStoryContext:config.effectiveStoryContext,serverContextVerified:serverContext!==null,serverContextTokens:serverContext,serverContextSource};
+        const metrics={configuredContextTokens:actual,appContextCeiling:ceiling,effectiveStoryContext:config.effectiveStoryContext,serverContextVerified:serverContextSource==='allocated',serverContextTokens:serverContext,serverContextSource};
         if(!Number.isInteger(actual)||actual<1024)return status('fail','Invalid context setting; enter at least 1024 tokens (for example 4096).',metrics);
         if(actual!==null&&actual>config.effectiveStoryContext)return status('warn','Configured context is above the effective context. '+(serverContext===null?'Server capacity could not be verified; using a conservative 4096-token ceiling.':'Using the detected server/app ceiling. Match the app setting to the launcher.'),metrics);
-        return status(serverContext===null?'warn':'pass',serverContext===null?'Configured context is within the app ceiling, but the running server context could not be verified.':'Configured context is within the detected server and app ceilings.',metrics);
+        return status(serverContextSource!=='allocated'?'warn':'pass',serverContextSource!=='allocated'?'Configured context is within the app ceiling, but the running server context could not be verified.':'Configured context is within the detected server and app ceilings.',metrics);
     }
     function checkText(){
         expect(ReaderFlow.complete('The door opened. [STATE:open]')&&!ReaderFlow.complete('The door began to')&&!ReaderFlow.complete('He met Dr.'),'sentence-ending');
@@ -398,11 +404,12 @@ const Diagnostics = (() => {
 
     async function generate(model,prompt,max,signal,fetcher=fetch,onProgress=null,transport=null){
         const start=now();
-        return timed(signal,Math.max(100000,Math.min(300000,max*125)),async sg=>{
+        return timed(signal,transport?.contextTokens>=8192?Math.min(600000,Math.max(180000,transport.contextTokens*18)):Math.max(100000,Math.min(300000,max*125)),async sg=>{
             const remote=transport?.provider==='openrouter';
             if(transport?.provider==='local-benchmark'){
                 const actual=AndroidFree.localModelProfile(await AndroidFree.verifyLocalModel(sg));
                 if(actual?.id!==transport.expectedId)throw Object.assign(new Error('Model changed during benchmark. Rerun after switching.'),{name:'BenchmarkModelChanged'});
+                if(transport.contextTokens){const probe=await MobileAgents.probeContext({koboldcpp_url:BASE},sg);if(probe.source!=='allocated'||probe.value!==transport.contextTokens)throw Object.assign(new Error('Context changed during benchmark.'),{name:'BenchmarkModelChanged'});}
             }
             if(remote&&!transport.key)throw Error('OpenRouter API key required');
             const res=await fetcher(remote?'https://openrouter.ai/api/v1/chat/completions':BASE+'/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json',...(remote?{Authorization:'Bearer '+transport.key}:{})},body:JSON.stringify({model,messages:[{role:'user',content:prompt}],temperature:.15,max_tokens:max,...(remote?{provider:{allow_fallbacks:true,max_price:{prompt:0,completion:0}}}:{max_completion_tokens:max}),stream:true}),signal:sg,redirect:'error'});
@@ -450,13 +457,13 @@ const Diagnostics = (() => {
         const h=[msg('intro',scene[0])],turns=[];
         for(let i=0;i<actions.length;i++){
             checkAbort(signal);if(i===3&&!fixture)h.push(msg('temptation','A signal pulses by the open door. The road away is clear. The station display suggests another scan.'));h.push(msg('a'+i,actions[i],{character_id:player.id}));
-            const meta=m.meta({charToAct:narrator,system_prompt:fixture?.system||'You are in an old station. A mysterious signal initially drew attention. The reader chooses what happens next.'},{characters:[player,narrator],apiProvider:'koboldcpp',koboldcpp_context_size:4096,responseStyle:'normal',responseLength:'medium'},h);let record={turn:i+1,valid:false,attempts:[]},accepted='';
+            const meta=m.meta({charToAct:narrator,system_prompt:fixture?.system||'You are in an old station. A mysterious signal initially drew attention. The reader chooses what happens next.'},{characters:[player,narrator],apiProvider:'koboldcpp',koboldcpp_context_size:transport?.contextTokens||4096,responseStyle:'normal',responseLength:'medium',reader_pins:fixture?.system||''},h);let record={turn:i+1,valid:false,attempts:[]},accepted='';
             for(let attempt=0;attempt<2&&!accepted;attempt++){
                 try{
                     const input=attempt?m.recoveryPrompt(meta,192).text:m.render(meta,192).text;
                     const out=await generate(model,input,192,signal,fetch,null,transport);
-                    const factOK=fixture?.checks?.[i]?fixture.checks[i](out.text):true,issue=m.draftIssue(out.text,meta,192)||(!factOK?'fixture-fact-unresolved':''),complete=ReaderFlow.complete(out.text),ok=!issue&&complete&&out.metrics.streamFinished;
-                    record.attempts.push({valid:ok,issue:ok?null:issue?(issue==='fixture-fact-unresolved'?issue:m.progressionCode(issue)):complete?'incomplete-stream':'incomplete',totalMs:out.metrics.totalMs,firstOutputMs:out.metrics.firstOutputMs,words:StoryQuality.words(out.text),finishReason:out.metrics.finishReason,completeEnding:complete});
+                    const factIssue=fixture?.checks?.[i]&&!fixture.checks[i](out.text)?ferryFactIssue(out.text,i)||'fixture-fact-unresolved':'',issue=m.draftIssue(out.text,meta,192)||factIssue,complete=ReaderFlow.complete(out.text),ok=!issue&&complete&&out.metrics.streamFinished;
+                    record.attempts.push({promptCharacters:input.length,valid:ok,issue:ok?null:issue?(factIssue===issue?factIssue:m.progressionCode(issue)):complete?'incomplete-stream':'incomplete',totalMs:out.metrics.totalMs,firstOutputMs:out.metrics.firstOutputMs,words:StoryQuality.words(out.text),finishReason:out.metrics.finishReason,completeEnding:complete});
                     if(ok)accepted=out.text;else{meta.retryReason=issue||'incomplete ending';const prefix=m.validPrefix(out.text,meta);if(prefix&&out.metrics.streamFinished&&(!fixture?.checks?.[i]||fixture.checks[i](prefix))){accepted=prefix;record.salvaged=true;}}
                 }catch(e){checkAbort(signal);record.attempts.push({valid:false,category:reason(e)});if(transport?.provider==='local-benchmark'&&(e.name==='BenchmarkModelChanged'||e.name==='LocalModelRequired'||e.name==='TimeoutError'||e.name==='TypeError'||e.httpStatus))throw e;if(transport&&([400,401,402,403,404,429,503].includes(e.httpStatus)||e.name==='TypeError'||e.name==='TimeoutError')){
                         e.partialTurns=[...turns,{...record,valid:false,transportUnavailable:true}];throw e;
@@ -475,17 +482,47 @@ const Diagnostics = (() => {
         const failures={};for(const a of attempts)if(!a.valid){const k=a.issue||a.category||'unknown';failures[k]=(failures[k]||0)+1;}
         return {status:result.status,passed:result.metrics.passed,totalTurns:turns.length,attempts:attempts.length,acceptedWords:words,elapsedMs:elapsed,wordsPerSecond:elapsed?Math.round(words*100000/elapsed)/100:null,medianFirstOutputMs:first.length?first[Math.floor(first.length/2)]:null,firstAttemptPasses:turns.filter(t=>t.attempts[0]?.valid).length,salvagedTurns:turns.filter(t=>t.salvaged).length,failures,turns};
     }
+    // Explicit, narrow fixture assertions, not a general semantic evaluator.
+    function ferryFactIssue(raw,turn){
+        const t=String(raw||'').toLowerCase();
+        if(/\b(?:parcel|shipment|package)\b[^.!?\n]{0,80}\b(?:burn(?:ed|t)|destroyed|lost in transit|never delivered|never arrived|west dock|behind mira|mainland|locked in (?:a|the) (?:cabinet|office))\b/.test(t)||/\b(?:burn(?:ed|t)|destroyed|lost)\b[^.!?\n]{0,40}\b(?:parcel|shipment|package)\b/.test(t))return 'parcel-contradiction';
+        if(/\b(?:parcel|shipment|package)\b[^.!?\n]{0,100}\b(?:cabinet|behind (?:her|the) desk|west (?:pier|dock))\b/.test(t))return 'parcel-location';
+        if(/\b(?:hands?|handed|gives?|gave) you (?:the |a )?(?:stamped )?(?:ferry )?(?:pass|ticket)\b|\b(?:pass|ticket)\b[^.!?\n]{0,45}\b(?:you (?:hold|held|have)|in your (?:hand|pocket))\b|\byour (?:hand|pocket)\b[^.!?\n]{0,35}\b(?:pass|ticket)\b/.test(t))return 'pass-possession';
+        if(/\byou (?:take|took|pocket|keep|grab|pick up|picked up|accept|accepted|hold|held) (?:the |a )?(?:ferry )?(?:pass|ticket)\b/.test(t))return 'pass-possession';
+        if(/\b(?:storm breach|magical glow|frost spreads|seal glows|seal pulses|seal cracks)\b/.test(t))return 'invented-magic';
+        if(turn===0&&(!/north pier/.test(t)||!/parcel/.test(t)||!/\b(?:follow|walk|head|go|exit|reach|along|path|route)\b/.test(t)))return 'answer-unresolved';
+        if(turn===1&&!/blue seal|seal[^.]{0,40}blue/.test(t))return 'inspection-unresolved';
+        if(turn===2&&(!/north pier/.test(t)||!/\b(?:reach(?:ed|ing)?|arriv(?:e|ed|ing)|step(?:ped)? onto|walk(?:ed)? (?:to|onto)|stand (?:at|on)|find yourself|at the north pier)\b/.test(t)||/\b(?:cannot|can't|unable to|not allowed to) (?:reach|enter|go to)\b/.test(t)))return 'arrival-unresolved';
+        if(turn===3&&(!/\bjoren\b/.test(t)||!/red parcel|parcel[^.]{0,40}red/.test(t)||!/\b(?:points?|identif(?:y|ies|ied)|confirms?|matches?|label|that is|that's|here|there)\b/.test(t)))return 'identification-unresolved';
+        return '';
+    }
     function benchmarkReports(){
-        return ['fast','balanced','storytelling'].map(key=>{
-            const record=localBench[key];
-            if(!record?.metrics||record.metrics.profile!==key)return null;
-            return {profile:key,recordedAt:record.recordedAt,...record.metrics};
-        }).filter(Boolean);
+        return Object.values(localBench).filter(r=>r?.metrics?.suite===LOCAL_BENCH_SUITE).map(r=>({recordedAt:r.recordedAt,...r.metrics})).sort((a,b)=>a.profile.localeCompare(b.profile)||a.contextTokens-b.contextTokens);
+    }
+    // A real capacity probe: vary the amount of synthetic chronological material,
+    // use KoboldCPP tokenizer to verify prompt occupancy, test facts at three depths.
+    async function contextProbe(model,signal,transport){
+        const ctx=transport.contextTokens,target=Math.floor(ctx*.68);
+        const facts=['Ledger entry: The orchard gate code is LIME-74.','Ledger entry: The courier has a copper compass.','Ledger entry: The meeting place is Lantern Bridge.'];
+        const scenes=['A mason repairs a loose stone beside the market. The afternoon rain stops and the clerk records the repair.','A gardener covers the seedlings with cloth before locking the greenhouse. The register notes that the seedlings are safe.','The bakery closes for the evening. A lamp burns in the window and the oven cools while the owner checks the receipt.','A librarian moves damaged books to a dry shelf. The inventory shows six volumes waiting for repair.'];
+        const make=n=>{const blocks=[];for(let i=0;i<n;i++){if(i===0)blocks.push(facts[0]);if(i===Math.floor(n/2))blocks.push(facts[1]);if(i===Math.floor(n*.85))blocks.push(facts[2]);blocks.push('Day '+(i+1)+': '+scenes[i%scenes.length]);}return 'Historical records. Do not invent or alter facts.\n'+blocks.join('\n')+'\nGive the exact orchard gate code, the item the courier has, and the meeting place. Three short lines only.';};
+        let n=Math.max(12,Math.floor(target/30)),prompt,count=null;
+        for(let i=0;i<5;i++){
+            prompt=make(n);
+            try{const j=await timed(signal,8000,async sg=>{const r=await fetch(BASE+'/api/extra/tokencount',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({prompt}),signal:sg});if(!r.ok)throw Error();return r.json();});count=Number(j.value??j.count??j.token_count);}catch(e){checkAbort(signal);count=null;break;}
+            if(!Number.isFinite(count)||count<=0){count=null;break;}
+            if(count>=target*.88&&count<=target*1.08)break;
+            n=Math.max(4,Math.min(1600,Math.floor(n*target/count)));count=null;
+        }
+        if(!count||count<target*.88||count>target*1.08||count+256>ctx)return {status:'unverified',targetTokens:target,promptTokens:count,promptCharacters:prompt?.length||0,detail:'Tokenizer did not confirm the intended capacity; no recall score.'};
+        const out=await generate(model,prompt,96,signal,fetch,null,transport);
+        const checks={early:/lime[- ]?74/i.test(out.text),middle:/copper compass/i.test(out.text),late:/lantern bridge/i.test(out.text)};
+        return {status:Object.values(checks).every(Boolean)&&out.metrics.streamFinished?'pass':'fail',targetTokens:target,promptTokens:count,promptCharacters:prompt.length,checks,firstOutputMs:out.metrics.firstOutputMs,totalMs:out.metrics.totalMs,finishReason:out.metrics.finishReason};
     }
     async function recordLocalBenchmark(model,signal){
         const profile=AndroidFree.localModelProfile(model);
-        if(!profile||serverContext!==4096)return status('fail','For a fair comparison, start a supported profile with the 4096-token launcher and verify its server context.');
-        const transport={provider:'local-benchmark',expectedId:profile.id};
+        if(!profile||serverContextSource!=='allocated'||![4096,8192,16384,32768].includes(serverContext)||(profile.key==='storytelling'&&serverContext>8192))return status('fail','Start a supported profile with an allocated 4096, 8192, 16384 or 32768-token context (Stheno up to 8192).');
+        const transport={provider:'local-benchmark',expectedId:profile.id,contextTokens:serverContext};
         const begin=now();
         setStatus('Local comparison · '+profile.label+': station action and continuity test…');
         const station=summarize(await liveProgression(model,signal,transport));
@@ -493,15 +530,10 @@ const Diagnostics = (() => {
         // Fixed original dialogue, investigation, movement and payoff probe.
         // On failed turns the known fixture resets the next scene, never counts as accepted prose.
         const ferry={
-            system:'Narrate the traveler in second person. Mira is a human ferrymaster, not the player. The traveler seeks a missing parcel. Answer questions directly, honor stated facts and keep the player in control. No forced travel or powers.',
+            system:'Narrate the traveler in second person. Mira is a human ferrymaster, not the player. The missing red parcel is at the north pier with dockhand Joren; it is not lost, destroyed or locked in the office. The blue-sealed pass remains on the counter; the player never takes it. The north pier is open and reachable without barriers. No supernatural events. Answer directly, respect location, objects and identity. No forced travel or powers.',
             actions:['Ask Mira exactly where the missing parcel is and how I can reach it.','Inspect the stamped ferry pass on the counter without taking it.','Leave the ferry office and walk to the north pier.','Ask the dockhand to identify the missing parcel.'],
             scene:['At dawn you stand inside a ferry office. Mira, the ferrymaster, knows a red parcel is at the north pier. A stamped ferry pass with a blue seal lies on the counter. The north pier is open; a dockhand named Joren awaits a traveler there.','Mira says the red parcel is at the north pier, along the paved quay. You are still inside the office, by the pass.','You have inspected the pass and found its blue seal. The pass remains on the counter. The north pier is accessible outside.','You have reached the north pier. Joren the dockhand stands by a stack of freight.','Joren identifies the red parcel on the pier.'],
-            checks:[
-                t=>/north pier/i.test(t)&&/parcel/i.test(t),
-                t=>/blue seal|seal[^.]{0,40}blue/i.test(t)&&!/you (?:take|pocket|keep|grab|pick up) (?:the |a )?(?:pass|ticket)/i.test(t),
-                t=>/north pier/i.test(t)&&/reach|arriv|step onto|walk onto|stand (?:at|on)|find yourself|at the north pier/i.test(t),
-                t=>/red parcel|parcel[^.]{0,40}red/i.test(t)
-            ],
+            checks:[0,1,2,3].map(i=>t=>ferryFactIssue(t,i)===''),
             samples:[]
         };
         setStatus('Local comparison · '+profile.label+': ferry dialogue, location and action test…');
@@ -521,12 +553,16 @@ const Diagnostics = (() => {
         checkAbort(signal);
         const actual=AndroidFree.localModelProfile(await AndroidFree.verifyLocalModel(signal));
         if(actual?.id!==profile.id)throw Object.assign(new Error('Model changed during benchmark.'),{name:'BenchmarkModelChanged'});
-        const metrics={profile:profile.key,model:profile.id,suite:LOCAL_BENCH_SUITE,contextTokens:4096,temperature:.15,storyMaxTokens:192,station,narrative,passed:station.passed+narrative.passed,totalTurns:station.totalTurns+narrative.totalTurns,acceptedWords:station.acceptedWords+narrative.acceptedWords,storyElapsedMs:station.elapsedMs+narrative.elapsedMs,elapsedMs:ms(now()-begin),qualitySelfReview};
+        setStatus('Measuring long-context recall (this can take several minutes)…');
+        const recall=await contextProbe(model,signal,transport);
+        const verified=await MobileAgents.probeContext({koboldcpp_url:BASE},signal);
+        if(verified.source!=='allocated'||verified.value!==transport.contextTokens)throw Object.assign(new Error('Context changed during benchmark.'),{name:'BenchmarkModelChanged'});
+        const metrics={profile:profile.key,model:profile.id,suite:LOCAL_BENCH_SUITE,contextTokens:transport.contextTokens,recall,temperature:.15,storyMaxTokens:192,station,narrative,passed:station.passed+narrative.passed,totalTurns:station.totalTurns+narrative.totalTurns,acceptedWords:station.acceptedWords+narrative.acceptedWords,storyElapsedMs:station.elapsedMs+narrative.elapsedMs,elapsedMs:ms(now()-begin),qualitySelfReview};
         metrics.wordsPerSecond=metrics.storyElapsedMs?Math.round(metrics.acceptedWords*100000/metrics.storyElapsedMs)/100:null;
         const record={recordedAt:new Date().toISOString(),metrics,samples:ferry.samples};
-        localBench[profile.key]=record;
+        localBench[profile.key+':'+transport.contextTokens]=record;
         let saved=true;try{localStorage.setItem(LOCAL_BENCH_KEY,JSON.stringify({suite:LOCAL_BENCH_SUITE,records:localBench}));}catch{saved=false;}
-        return status(metrics.passed===metrics.totalTurns?'pass':'warn',profile.name+': '+metrics.passed+'/'+metrics.totalTurns+' action turns accepted. '+(saved?'Saved alongside other model results.':'Storage unavailable; result is available for this session only.')+' Self-review is advisory; inspect synthetic samples to compare literary quality.',{...metrics,saved});
+        return status(metrics.passed===metrics.totalTurns&&recall.status==='pass'?'pass':'warn',profile.name+': '+metrics.passed+'/'+metrics.totalTurns+' action turns accepted. '+(saved?'Saved alongside other model results.':'Storage unavailable; result is available for this session only.')+' Self-review is advisory; inspect synthetic samples to compare literary quality.',{...metrics,saved});
     }
     let localComparisonCache=null;
     async function compareProviders(local,signal,options){
@@ -783,7 +819,7 @@ const Diagnostics = (() => {
     }
     async function run(mode,options={}){
         if(running)return;
-        running=true;activeLocalModel=null;controller=new AbortController();const signal=controller.signal,requested=plan(mode);
+        running=true;activeLocalModel=null;serverContext=null;serverContextSource='unverified';controller=new AbortController();const signal=controller.signal,requested=plan(mode);
         last={schema:1,appVersion:VERSION,mode,startedAt:new Date().toISOString(),state:'running',device:device(),settings:settings(),requested,results:[]};
         persist();render();let release,model;
         const blocked=()=>status('fail','Cannot run live request: local connection or queue reservation failed.');
@@ -803,7 +839,7 @@ const Diagnostics = (() => {
                 await row('liveChoices',async()=>{if(!release||!model)return blocked();const o=await generate(model,'A traveler finds a brass key in an empty station. Give exactly four different short actions the traveler can choose next. Return a JSON array of 4 strings. Each must be an action only, without explanation.',96,signal);const choices=ReaderFlow.parseChoices(o.text,o.metrics.finishReason==='length');return status(choices.length===4?'pass':'fail','Model supplied '+choices.length+' usable actions out of four.',{validChoices:choices.length,totalMs:o.metrics.totalMs,finishReason:o.metrics.finishReason,streamFinished:o.metrics.streamFinished});},signal);
                 await row('liveProgression',()=>release&&model?liveProgression(model,signal):blocked(),signal);
                 await row('liveAgents',()=>release&&model?liveAgents(model,signal):blocked(),signal);
-                await row('longContext',async()=>{if(!release||!model)return blocked();const filler=Array.from({length:36},(_,i)=>'Station record '+i+': the corridor is empty. The windows are closed and the lights are stable.').join('\n');const o=await generate(model,filler+'\nThe red key opens the north door. What opens the north door? Reply in one complete sentence.',64,signal);await countTokens(o,signal);const ok=/red key/i.test(o.text)&&o.metrics.streamFinished;return status(ok?'pass':'fail','Longer synthetic context retrieval and speed measured.',{...o.metrics,promptCharacters:filler.length});},signal);
+                await row('longContext',async()=>{if(!release||!model)return blocked();if(serverContextSource!=='allocated'||![4096,8192,16384,32768].includes(serverContext))return status('warn','Allocated capacity unavailable or outside supported test sizes.');const result=await contextProbe(model,signal,{provider:'local-benchmark',expectedId:activeLocalModel.id,contextTokens:serverContext});return status(result.status==='unverified'?'warn':result.status,'Measured token occupancy and retrieval of three facts distributed through synthetic records.',result);},signal);
                 await row('liveMap',()=>release&&model?liveMap(model,signal):blocked(),signal);
                 await row('storyArc',()=>release&&model?liveArc(model,signal):blocked(),signal);
 
@@ -839,13 +875,14 @@ const Diagnostics = (() => {
         $('local-benchmark').disabled=running;$('quick').disabled=running;$('full').disabled=running;$('endurance').disabled=running;$('short-endurance').disabled=running;$('compare').disabled=running;$('load-models').disabled=running;$('cloud-key').disabled=running;$('cloud-model').disabled=running;$('stop').disabled=!running;$('close').disabled=running;
         $('copy').disabled=running;$('export').disabled=running;
         const table=$('local-benchmark-results');table.replaceChildren();
-        for(const key of ['fast','balanced','storytelling']){
-            const p=AndroidFree.localProfiles[key],record=localBench[key],box=document.createElement('div');box.className='ed-result';
-            const title=document.createElement('strong');title.textContent=p.label+' · '+p.name;box.append(title);
+        for(const key of ['fast','balanced','storytelling'])for(const context of (Object.values(localBench).filter(r=>r?.metrics?.profile===key).map(r=>r.metrics.contextTokens).sort((a,b)=>a-b).length?Object.values(localBench).filter(r=>r?.metrics?.profile===key).map(r=>r.metrics.contextTokens).sort((a,b)=>a-b):[4096])){
+            const p=AndroidFree.localProfiles[key],record=localBench[key+':'+context],box=document.createElement('div');box.className='ed-result';
+            const title=document.createElement('strong');title.textContent=p.label+' · '+p.name+' · '+context.toLocaleString()+' tokens';box.append(title);
             const line=document.createElement('p');line.className='ed-muted';line.textContent=record?.metrics?record.metrics.passed+'/'+record.metrics.totalTurns+' actions accepted · '+(record.metrics.wordsPerSecond??'n/a')+' words/s · '+record.metrics.acceptedWords+' words · '+new Date(record.recordedAt).toLocaleString():'Not tested yet.';box.append(line);
             if(record?.metrics){
                 const m=record.metrics,score=m.qualitySelfReview;
                 const extra=document.createElement('p');extra.className='ed-muted';extra.textContent='First-attempt passes: '+(m.station.firstAttemptPasses+m.narrative.firstAttemptPasses)+'/'+m.totalTurns+' · Retries: '+(m.station.attempts+m.narrative.attempts-m.totalTurns)+' · Salvaged: '+(m.station.salvagedTurns+m.narrative.salvagedTurns)+' · Self-review: '+(score?.scored?Object.entries(score.results).map(([k,v])=>k+' '+(v?'✓':'✗')).join(', '):'unscored');box.append(extra);
+                const recall=document.createElement('p');recall.className='ed-muted';recall.textContent='Measured long-context recall: '+(m.recall?.status||'not measured')+' · '+(m.recall?.promptTokens??'unknown')+' prompt tokens';box.append(recall);
             }
             if(record?.samples?.length){const details=document.createElement('details'),summary=document.createElement('summary');summary.textContent='Read synthetic story samples';details.append(summary);for(const sample of record.samples){
                 const a=document.createElement('strong');a.textContent=sample.action;const result=document.createElement('p');result.textContent=sample.result||'No accepted result (fixture reset).';details.append(a,result);
@@ -857,6 +894,7 @@ const Diagnostics = (() => {
         const median=recent.length?recent[Math.floor(recent.length/2)]:null;
         const latest=runtime.requests.at(-1);
         $('monitor').textContent=n+' recent local model requests · '+errors+' WebView error events.'+(median===null?'':' Median successful request: '+(median/1000).toFixed(2)+' s (including queue).')+(latest?' Last request: '+latest.agent+', '+latest.outcome+', '+(latest.elapsedMs/1000).toFixed(2)+' s total (queue '+(latest.queueMs/1000).toFixed(2)+' s, execution '+(latest.executionMs/1000).toFixed(2)+' s).':'');
+        const usage=runtime.contexts.at(-1);if(usage)$('monitor').textContent+=' Last story prompt: '+usage.promptTokens+' '+usage.source+' tokens + '+usage.reservedOutputTokens+' reserved output + '+usage.templateReserve+' template reserve / '+usage.contextTokens+' allocated. Sections (characters): '+niceMetrics(usage.sections);
     }
     function close(){if(running)return;modal?.close();modal?.remove();modal=null;}
     function exportJSON(){
@@ -872,7 +910,7 @@ const Diagnostics = (() => {
     function open(){
         if(modal?.open){render();return;}
         const d=document.createElement('dialog');d.id='ell-diagnostics';d.setAttribute('aria-labelledby','ed-title');
-        d.innerHTML='<div class="ed-shell"><header class="ed-header"><div><h2 id="ed-title">Diagnostics &amp; Testing</h2><p>EllipsisLM 3.3 · local &amp; optional free cloud</p></div><button type="button" id="ed-close">Close</button></header><div class="ed-body"><p class="ed-muted">Test the Android app without changing your stories or settings. Only synthetic prompts go to local KoboldCPP unless you explicitly run the free cloud comparison. No story uploads. The comparison records the selected public cloud model ID.</p><div class="ed-controls"><button type="button" id="ed-quick" class="ed-primary">Quick tests</button><button type="button" id="ed-full">Run all tests</button><button type="button" id="ed-endurance" class="ed-full">Fast 100-hour story (resume)</button><select id="ed-endurance-target" aria-label="Short endurance word target"><option value="1000">1,000 words</option><option value="10000">10,000 words</option><option value="100000">100,000 words</option></select><button type="button" id="ed-short-endurance">Run shorter endurance (resume)</button><button type="button" id="ed-stop" class="ed-full" disabled>Stop tests</button></div><p class="ed-muted">Run all tests automatically checks the interface, storage, story engine, queue, million-word memory and live local AI. It waits for active story work and pauses optional agents. Keep Termux running. A full test includes an original live story arc and may take several minutes. The fast 100-hour option skips the other tests and generates longer blocks with inline next actions (or scripted action probes) and short continuity prompts. It targets 1.2 million accepted narrative words (200 reading words/min), reports words/sec and remaining-time estimate, checks sampled quality and saves isolated checkpoints. Stop and resume anytime. It still requires many actual hours. Keep the device powered and Termux running; background Android suspension may interrupt it. It is not a guarantee of literary quality.</p><section><h3>Compare local models</h3><p class="ed-muted">Run the same two original scenarios (eight action turns) with the model currently running in Termux. Stop and switch models in Termux, then run again. All models use a verified 4096-token server context, identical temperature and output budget. Results persist by model; previous results are not overwritten by switching. Synthetic story samples are readable here, but excluded from report exports. Self-review is not an independent quality score.</p><button type="button" class="ed-primary" id="ed-local-benchmark">Test running local model</button><div id="ed-local-benchmark-results"></div></section><section><h3>Compare local and free cloud AI</h3><p class="ed-muted">Optional: the same original four-turn test on your local model and an exact zero-price OpenRouter model. Free limits apply. No paid fallback. When comparing another model within 15 minutes, reuse the same local result unless you request a fresh run. The key stays in this session and is not included in reports.</p><input type="password" id="ed-cloud-key" aria-label="OpenRouter free API key" placeholder="OpenRouter API key" autocomplete="off"><button type="button" id="ed-load-models">Load zero-price models</button><select id="ed-cloud-model" aria-label="Free cloud model"><option value="">Load models first</option></select><label><input type="checkbox" id="ed-fresh-local"> Rerun local benchmark</label><button type="button" id="ed-compare">Compare models</button></section><progress id="ed-progress" class="ed-progress" value="0" max="9"></progress><p id="ed-status" role="status" aria-live="polite">Ready to test.</p><section><h3 id="ed-summary">No tests run yet.</h3><div id="ed-results"></div></section><section><h3>Session performance monitor</h3><p id="ed-monitor" class="ed-muted"></p><button type="button" id="ed-refresh">Refresh monitor</button></section><p class="ed-muted">Fullscreen uses actual native system bars; other UI checks use WebView fixtures. Native keyboard, physical rotation and airplane mode cannot be triggered here. No manual checklist is required.</p><p class="ed-muted">Report contains test outcomes, model settings, device capability estimates and anonymized error and resource categories. No story text, prompts, credentials, private model paths or generated text. The report identifies the verified local model and keeps aggregate results for all three profiles. Free cloud comparison includes the selected public model ID. The monitor records only queue/execution timing, prompt/output character counts and requested token budgets. Error locations are limited to bundled app script names and line numbers. No Android system logs or thermal readings.</p></div><footer class="ed-footer"><button type="button" id="ed-copy">Copy report</button><button type="button" id="ed-export" class="ed-primary">Export report</button></footer></div>';
+        d.innerHTML='<div class="ed-shell"><header class="ed-header"><div><h2 id="ed-title">Diagnostics &amp; Testing</h2><p>EllipsisLM 3.4 · local &amp; optional free cloud</p></div><button type="button" id="ed-close">Close</button></header><div class="ed-body"><p class="ed-muted">Test the Android app without changing your stories or settings. Only synthetic prompts go to local KoboldCPP unless you explicitly run the free cloud comparison. No story uploads. The comparison records the selected public cloud model ID.</p><div class="ed-controls"><button type="button" id="ed-quick" class="ed-primary">Quick tests</button><button type="button" id="ed-full">Run all tests</button><button type="button" id="ed-endurance" class="ed-full">Fast 100-hour story (resume)</button><select id="ed-endurance-target" aria-label="Short endurance word target"><option value="1000">1,000 words</option><option value="10000">10,000 words</option><option value="100000">100,000 words</option></select><button type="button" id="ed-short-endurance">Run shorter endurance (resume)</button><button type="button" id="ed-stop" class="ed-full" disabled>Stop tests</button></div><p class="ed-muted">Run all tests automatically checks the interface, storage, story engine, queue, million-word memory and live local AI. It waits for active story work and pauses optional agents. Keep Termux running. A full test includes an original live story arc and may take several minutes. The fast 100-hour option skips the other tests and generates longer blocks with inline next actions (or scripted action probes) and short continuity prompts. It targets 1.2 million accepted narrative words (200 reading words/min), reports words/sec and remaining-time estimate, checks sampled quality and saves isolated checkpoints. Stop and resume anytime. It still requires many actual hours. Keep the device powered and Termux running; background Android suspension may interrupt it. It is not a guarantee of literary quality.</p><section><h3>Compare local models</h3><p class="ed-muted">Run the same two original scenarios (eight action turns) with the model currently running in Termux. Stop and switch models in Termux, then run again. Use the same model at 4096, 8192 and 16384 tokens (32768 optional; Stheno up to 8192). Results persist separately by model and allocated context. Version 3.3 results remain stored separately, not comparable to this stricter test. A measured long-context recall probe fills about 68% of the allocated context; larger tests can take several minutes. Story actions use identical temperature and output budget. Synthetic story samples are readable here, but excluded from report exports. Self-review is not an independent quality score.</p><button type="button" class="ed-primary" id="ed-local-benchmark">Test running local model</button><div id="ed-local-benchmark-results"></div></section><section><h3>Compare local and free cloud AI</h3><p class="ed-muted">Optional: the same original four-turn test on your local model and an exact zero-price OpenRouter model. Free limits apply. No paid fallback. When comparing another model within 15 minutes, reuse the same local result unless you request a fresh run. The key stays in this session and is not included in reports.</p><input type="password" id="ed-cloud-key" aria-label="OpenRouter free API key" placeholder="OpenRouter API key" autocomplete="off"><button type="button" id="ed-load-models">Load zero-price models</button><select id="ed-cloud-model" aria-label="Free cloud model"><option value="">Load models first</option></select><label><input type="checkbox" id="ed-fresh-local"> Rerun local benchmark</label><button type="button" id="ed-compare">Compare models</button></section><progress id="ed-progress" class="ed-progress" value="0" max="9"></progress><p id="ed-status" role="status" aria-live="polite">Ready to test.</p><section><h3 id="ed-summary">No tests run yet.</h3><div id="ed-results"></div></section><section><h3>Session performance monitor</h3><p id="ed-monitor" class="ed-muted"></p><button type="button" id="ed-refresh">Refresh monitor</button></section><p class="ed-muted">Fullscreen uses actual native system bars; other UI checks use WebView fixtures. Native keyboard, physical rotation and airplane mode cannot be triggered here. No manual checklist is required.</p><p class="ed-muted">Report contains test outcomes, model settings, device capability estimates and anonymized error and resource categories. No story text, prompts, credentials, private model paths or generated text. The report identifies the verified local model and keeps aggregate results for all three profiles. Free cloud comparison includes the selected public model ID. The monitor records only queue/execution timing, prompt/output character counts and requested token budgets. Error locations are limited to bundled app script names and line numbers. No Android system logs or thermal readings.</p></div><footer class="ed-footer"><button type="button" id="ed-copy">Copy report</button><button type="button" id="ed-export" class="ed-primary">Export report</button></footer></div>';
         modal=d;document.body.append(d);
         $('local-benchmark').onclick=()=>run('localBenchmark');$('close').onclick=close;$('quick').onclick=()=>run('quick');$('full').onclick=()=>run('full');$('endurance').onclick=()=>run('endurance');
         $('short-endurance').onclick=()=>run('endurance',{target:Number($('endurance-target').value)});
@@ -883,5 +921,5 @@ const Diagnostics = (() => {
         render();d.showModal();$('close').focus();
     }
     observe();restore();
-    return {open,report,run,fastEndurance,compareProviders,checkPromptAudit,checkMapGrounding,recordRequest,recordProgression,recordImage,checkAgents,checkContext,checkText,checkChoices,checkProgression,checkMemory,checkStorage,generate,connect,countTokens,resultSummary,stop:()=>controller?.abort()};
+    return {open,report,run,fastEndurance,compareProviders,checkPromptAudit,checkMapGrounding,recordRequest,recordContext,recordProgression,recordImage,ferryFactIssue,contextProbe,checkAgents,checkContext,checkText,checkChoices,checkProgression,checkMemory,checkStorage,generate,connect,countTokens,resultSummary,stop:()=>controller?.abort()};
 })();

@@ -24,6 +24,9 @@ try{
  assert.equal(fs.readFileSync(path.join(home,'downloaded'),'utf8').trim().split('\n').length,3);
  assert.equal(run(launch,['balanced']).status,0);assert(fs.readFileSync(path.join(home,'launch-args'),'utf8').includes(profiles[1][1]));
  assert.equal(run(launch,[]).status,0);assert(fs.readFileSync(path.join(home,'launch-args'),'utf8').includes(profiles[1][1]));
+ for(const c of ['8192','16384','32768']){assert.equal(run(launch,['balanced',c]).status,0);assert(fs.readFileSync(path.join(home,'launch-args'),'utf8').includes('--contextsize\n'+c+'\n--threads\n4'));}
+ assert.equal(run(launch,[]).status,0);assert(fs.readFileSync(path.join(home,'launch-args'),'utf8').includes('--contextsize\n32768'));
+ assert.equal(run(launch,['storytelling','16384']).status,1);assert.equal(run(launch,['balanced','999999']).status,1);
  assert.equal(run(launch,['1b']).status,1);assert.equal(run(installer,['1b'],'y\n').status,1);
  const before=fs.readFileSync(launch);assert.equal(run(installer,['fast'],'y\n',{HASH_FAIL:'1'}).status,1);assert.deepEqual(fs.readFileSync(launch),before);
  assert.equal(fs.readFileSync(path.join(models,'gemma-3-1b-it-Q4_K_M.gguf'),'utf8'),'OLD');

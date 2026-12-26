@@ -3,7 +3,7 @@
 const ReaderFlow = {
     choiceJob:null, choiceState:null, choiceCache:new Map(), nonce:0,
     storyBudget(state, opening=false){
-        const ctx=(typeof MobileAgents!=='undefined'&&typeof MobileAgents.contextLimit==='function'?MobileAgents.contextLimit(state):Math.max(1024,Math.min(16384,Number(state?.koboldcpp_context_size)||4096)));
+        const ctx=(typeof MobileAgents!=='undefined'&&typeof MobileAgents.contextLimit==='function'?MobileAgents.contextLimit(state):Math.max(1024,Math.min(32768,Number(state?.koboldcpp_context_size)||4096)));
         const configured=Math.max(64,Number(StateManager.data.globalSettings.readerMaxTokens)||768);
         const length=state?.responseLength||'normal', profile=MobileEdition.profile();
         const fast={short:192,medium:384,normal:384,long:512,novel:768};
@@ -45,7 +45,7 @@ const ReaderFlow = {
         text=pos>=0?text.slice(0,pos)+instruction+text.slice(pos):text+instruction;
         // The small-model profile uses a bounded prompt. Leave room for the larger story reply.
         if(state.apiProvider==='koboldcpp'){
-            const ctx=(typeof MobileAgents!=='undefined'&&typeof MobileAgents.contextLimit==='function'?MobileAgents.contextLimit(state):Math.max(1024,Math.min(16384,Number(state.koboldcpp_context_size)||4096)));
+            const ctx=(typeof MobileAgents!=='undefined'&&typeof MobileAgents.contextLimit==='function'?MobileAgents.contextLimit(state):Math.max(1024,Math.min(32768,Number(state.koboldcpp_context_size)||4096)));
             const budget=Math.max(1200,(ctx-tokens-192)*3);
             if(text.length>budget){const head=Math.floor(budget*.44);text=text.slice(0,head)+'\n…\n'+text.slice(-(budget-head-4));}
         }
