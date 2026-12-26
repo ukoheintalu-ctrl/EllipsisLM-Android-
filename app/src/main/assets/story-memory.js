@@ -231,7 +231,9 @@ const StoryMemory = {
         if(!action)return '';
         if(this.retreatRequested(action))return 'The decision is to LEAVE, not investigate. Begin with the physical result of leaving: movement away, changed distance/location, or an attempted retreat stopped by a concrete physical obstacle. If the route is clear, the departure succeeds; do not invent a barrier to prolong the scene. The abandoned investigation is over. Do not have the player initiate another scan, approach the danger, or choose to stay unless explicitly requested in this action. Do not merely describe the danger again.';
         if(this.readinessRequested(action))return 'Show readiness confirmed or a specific obstacle, then resolve the rest of the action. Do not invent another decision.';
-        if(/\b(?:scan|analy[sz]e|inspect|investigate|examine|check)\b/i.test(action))return 'Start with something the action actually reveals, a changed reading, a discovery or a specific obstacle. Do not repeat the same examination or its motivation.';
+        if(/\b(?:shut down|switch off|turn off|power off|deactivate)\b/i.test(action))return 'Show each named device becoming off, silent or dark; if blocked, name the concrete reason. Do not leave it active without explanation.';
+        if(/\b(?:open|unlock)\b/i.test(action))return 'Show what opens and what is inside, or identify the exact lock or obstruction and how the attempt changes it. Do not defer the same attempt or introduce another vague mystery.';
+        if(/\b(?:scan|analy[sz]e|inspect|investigate|examine|check|observe|watch)\b/i.test(action))return 'Start with something the action actually reveals, a changed reading, a discovery or a specific obstacle. Do not repeat the same examination or its motivation.';
         return '';
     },
     retreatResolved(prose){
@@ -248,32 +250,67 @@ const StoryMemory = {
         const exitMovement=lead.split(/[.!?\n]+/).some(line=>/\b(?:you|your (?:feet|ship|vessel|boat)|the (?:ship|vessel|courier))\b[^.!?]{0,50}\b(?:sprint(?:ed|s)?|dash(?:ed|es)?|bolt(?:ed|s)?|hurry|hurried|walk(?:ed|s)?|run|ran|race(?:d|s)?|rush(?:ed|es)?|step(?:ped|s)?|cross(?:ed|es)?|pass(?:ed|es)?|stream(?:ed|s)?|sail(?:ed|s)?|speed|sped)\b[^.!?]{0,55}\b(?:through the (?:open )?(?:door(?:way)?|exit|gate)|out (?:of|into|onto)|outside|onto the road|down the road|beyond the (?:door|gate|boundary)|into open (?:water|sea)|past the (?:gate|exit|boundary))\b/i.test(line)&&!/\b(?:want|hope|plan|intend|imagine|might|could|would|should|will|about to|not|never|unable|cannot|can't|didn't|try|tried)\b/i.test(line));
         return exitMovement||physical.test(lead)||travel.test(lead)&&(/\b(?:away|retreat\w*|withdraw\w*|withdrew|flee|fled|escape\w*|depart\w*|evacuate\w*|distance|gap|separation|left|leave|revers\w*|disengag\w*|behind|out of range|out of reach)\b/i.test(lead)) || attempted.test(lead)&&barrier.test(lead);
     },
+    sceneTurn(meta){
+        const raw=meta.history||[], actor=meta.components.charToAct.id;
+        const history=this.messages(raw,actor);
+        const last=history.at(-1), move=typeof StoryQuality!=='undefined'?StoryQuality.locationReceipt(raw):null;
+        let pending=this.isPlayer(last,meta.player)?last:null;
+        let priorAI=[...history].reverse().find(m=>!this.isPlayer(m,meta.player));
+        // A confirmed move is an action, even though its receipt is not a chat bubble.
+        const arrived=move&&(!priorAI||raw.lastIndexOf(priorAI)<move.index);
+        if(arrived){
+            priorAI=null;
+            if(!pending||raw.lastIndexOf(pending)<move.index)pending={content:'Arrive at '+move.name+'.',character_id:meta.player?.id||'user',type:'chat'};
+        }
+        return {history,pending,priorAI,move,arrived};
+    },
+    locationProblem(text,meta){
+        const {move,arrived}=this.sceneTurn(meta);
+        if(!move)return '';
+        const prose=this.clean(text).replace(/"[^"]*"|“[^”]*”/gu,' ');
+        if(!arrived){
+            const {pending}=this.sceneTurn(meta);
+            if(this.intent(pending?.content||'').has('move'))return '';
+            // Only high-confidence present-location assertions, not memories,
+            // dialogue, comparisons, or a distant place being discussed.
+            const known=(meta.state.worldMap?.grid||[]).map(l=>l.name).filter(n=>n&&n.toLowerCase()!==move.name.toLowerCase());
+            const lead=prose.slice(0,700).toLowerCase();
+            for(const place of known){
+                const name=place.toLowerCase();
+                if(['you are in ','you are at ','you stand in ','you find yourself in ','the air in '].some(prefix=>lead.includes(prefix+name)))return 'confirmed map location contradicted';
+            }
+            return '';
+        }
+        // On arrival, the new scene must establish the destination explicitly,
+        // not continue the previous scene or just mention a planned visit.
+        const name=move.name.toLowerCase(),lead=prose.slice(0,700).toLowerCase();
+        if(!lead.includes(name)||/\b(?:hope|plan|intend|want|will|would|could) to (?:reach|visit|enter|arrive at|travel to)\b/i.test(lead))return 'confirmed map arrival not established';
+        return '';
+    },
     render(meta,tokens,retry=false,overrideBudget=null){
-        const s=meta.state,c=meta.components, history=this.messages(meta.history,c.charToAct.id);
-        const last=history.at(-1), pending=this.isPlayer(last,meta.player)?last:null;
-        const priorAI=[...history].reverse().find(m=>!this.isPlayer(m,meta.player));
+        const s=meta.state,c=meta.components, {history,pending,priorAI,move,arrived}=this.sceneTurn(meta);
         const action=pending?this.clean(pending.content):'';
         const char=c.charToAct, actor=char.name||'Narrator';
         const rawMax=overrideBudget??this.budget(s,tokens);
         // Keep the entire canonical history on disk. A small on-device model
         // gets a compact scene/action prompt instead of tens of thousands of chars.
         const decisive=this.retreatRequested(action),localNarrator=s.apiProvider==='koboldcpp'&&this.narrator(meta)&&!!pending;
-        const max=s.apiProvider==='koboldcpp'?Math.min(rawMax,Math.max(action.length>350?10500:localNarrator?(decisive?3400:3600):5200,action.length+3000)):rawMax;
+        const max=s.apiProvider==='koboldcpp'?Math.min(rawMax,Math.max(action.length>350?10500:localNarrator?(decisive?2200:3600):3900,action.length+3000)):rawMax;
         const narrating=this.narrator(meta),playerName=this.clip(meta.player?.name||'the player',100);
-        const rule=max<2700?((narrating?'You are the external Narrator, NOT '+playerName+'. Address the player as you/your; never invent their thoughts, choices or actions. ':'Stay in character as '+actor+'. Never speak for the player. ')+'Show the selected action’s concrete result first, or a specific obstacle. Keep established place, time, identity and conditions. Do not restart, recap or repeat completed actions. Add a new consequence and stop at a decision point.'):((narrating?'You are the external Narrator, NOT '+playerName+'. Address the player as you/your. Only NPCs may use I/my in quoted speech. Never invent the player’s thoughts, dialogue, decisions or additional actions. Narrate the requested action’s external consequences and NPC/world reactions, not extra actions by the player. ':'Stay in character as '+actor+'. Never speak or decide for the player. ')+(pending?'Resolve the exact latest player action at the end of this prompt. Show an observable result in the first two sentences: success, partial success, failure, or a specific obstacle. ':'Advance the situation from the last resolved event. ')+'Keep the established location, time, identity, physical form and persistent conditions unless the current action or a clearly shown event changes them. Disabled devices or companions stay off unless explicitly restored or an explained obstacle prevents shutdown. Never invent unexplained travel, elapsed time, actions, or a different goal. Earlier scenes and completed actions are past; do not reopen, repeat, recap, or dwell on the same mystery. Every paragraph must add a consequence, revelation, changed condition, NPC reaction or new obstacle. Stop at a new decision point.');
+        const rule=max<2700?((narrating?'You are the external Narrator, NOT '+playerName+'. Address the player as you/your; never invent their thoughts, choices or actions. ':'Respond as '+actor+' only: their speech, actions and immediate observations. Never speak or act for the player. ')+'Show the selected action’s concrete result first, or a specific obstacle. Keep established place, time, identity and conditions. Do not restart, recap or repeat completed actions. Add a new consequence and stop at a decision point.'):((narrating?'You are the external Narrator, NOT '+playerName+'. Address the player as you/your. Only NPCs may use I/my in quoted speech. Never invent the player’s thoughts, dialogue, decisions or additional actions. Narrate the requested action’s external consequences and NPC/world reactions, not extra actions by the player. ':'Respond as '+actor+' only: their speech, actions and observations. Do not impersonate another character or narrate unrequested player actions. ')+(pending?'Resolve the exact latest player action at the end of this prompt. Show an observable result in the first two sentences: success, partial success, failure, or a specific obstacle. ':'Advance the situation from the last resolved event. ')+'Keep the established location, time, identity, physical form and persistent conditions unless the current action or a clearly shown event changes them. Disabled devices or companions stay off unless explicitly restored or an explained obstacle prevents shutdown. Never invent unexplained travel, elapsed time, actions, or a different goal. Earlier scenes and completed actions are past; do not reopen, repeat, recap, or dwell on the same mystery. Every paragraph must add a consequence, revelation, changed condition, NPC reaction or new obstacle. Stop at a new decision point.');
         const anchor='\n\n## NEXT RESPONSE\n'+GenerationOptions.lengthRule(s)+' '+GenerationOptions.styleRule(s)+(s.apiProvider==='koboldcpp'?' Aim for about '+Math.max(30,Math.floor(tokens*.53))+' words or fewer; never pad to reach a length.':'')+' Start with the concrete result, advance beyond the last event, then stop. Finish with complete punctuation; no choice list.\n'+(retry?'Correct the rejected draft: '+(meta.retryReason||'repeated narration or player takeover')+'. Write a short new result, not a recap.\n':'')+(narrating?'Narrator voice: second person for the player. Describe the world, not unrequested player actions. ':'')+(pending?'LATEST PLAYER ACTION (resolve this now):\n'+action+'\nShow what happens BECAUSE of this action; if blocked, explain the specific obstruction. Do not replace it with a different action.\n':'')+actor+':';
         // Short, explicit retreat gets a focused action-result prompt instead
         // of a replay of the abandoned investigation. Keep story identity,
         // relevant pinned facts and actual last scene, not stale offers.
-        if(decisive&&localNarrator&&max>=1300&&action.length<=350&&!(typeof ReaderDesk!=='undefined'&&ReaderDesk.guidance(s))){
+        if(decisive&&localNarrator&&!arrived&&max>=1300&&action.length<=350&&!(typeof ReaderDesk!=='undefined'&&ReaderDesk.guidance(s))){
             const scene=this.retreatScene(priorAI?.content,430),identity=this.clip(meta.player?.description||meta.player?.short_description||'',160);
             const pinned=this.clip(s.reader_pins||'',190);
             const premise=this.clip(c.system_prompt||'',160);
-            const text='External narrator, not '+playerName+'. Address the player as you. The decision is to LEAVE, not investigate. Show movement through the exit, away from the previous location, or a specific already-established obstacle in the opening sentence. If the route is clear, the departure succeeds. Do not invent a barrier or return to an abandoned objective.\nIdentity: '+playerName+' '+identity+(pinned?'\nPinned facts: '+pinned:'')+(premise?'\nSetting: '+premise:'')+'\nLAST RESOLVED SCENE: '+scene+'\nLATEST PLAYER ACTION (resolve this now):\n'+action+'\nNarrate the physical consequence first. Then describe the changed location or world reaction. End naturally; do not make further decisions for the player.';
+            const text='External narrator, not '+playerName+'. Address the player as you. The decision is to LEAVE, not investigate. Show movement through the exit, away from the previous location, or a specific already-established obstacle in the opening sentence. If the route is clear, the departure succeeds. Do not invent a barrier or return to an abandoned objective.\nIdentity: '+playerName+' '+identity+(pinned?'\nPinned facts: '+pinned:'')+(premise?'\nSetting: '+premise:'')+(move?'\nConfirmed starting location: '+move.name:'')+'\nLAST RESOLVED SCENE: '+scene+'\nLATEST PLAYER ACTION (resolve this now):\n'+action+'\nNarrate the physical consequence first. Then describe the changed location or world reaction. End naturally; do not make further decisions for the player.';
             if(text.length<=max)return {text,sections:{system:'External narrator, action first',cast:identity,context:pinned,lore:premise,memory:'',history:scene,anchor:action},pruned:Math.max(0,history.length-2)};
         }
         const actionRule=this.actionDirective(action);
-        const base='## ROLE\n'+rule+'\n'+(actionRule?actionRule+'\n':'');
+        const base='## ROLE\n'+rule+'\n'+(move?'CONFIRMED MAP LOCATION: '+move.name+'. '+(arrived?'Begin at this destination, name it in the opening, and establish what is here. Earlier scenes happened elsewhere. ':'Stay here unless the player explicitly travels or the scene shows a real transition. ')+'\n':'')+(actionRule?actionRule+'\n':'');
         if(base.length+anchor.length>max-40)throw Error('The latest action is too long for the configured model context. Shorten it or increase KoboldCPP context size.');
         const sections={system:base,cast:'',context:'',lore:'',memory:'',history:'',anchor};
         let left=max-base.length-anchor.length;
@@ -291,7 +328,7 @@ const StoryMemory = {
         // Explicit revision advice is transient, never a new player action.
         add('system','REVISE THIS RESPONSE ONLY',rewrite,Math.min(part(.22),1400),true);
         add('system','STORY INSTRUCTIONS (permanent premise; do not replay opening)',c.system_prompt,part(.17));
-        if(typeof StoryQuality!=='undefined')add('system','CAUSAL STORY BEAT',StoryQuality.beat(history,meta.player?.id),Math.min(190,part(.10)));
+        if(typeof StoryQuality!=='undefined')add('system','CAUSAL STORY BEAT',StoryQuality.beat(history,meta.player?.id)+(s.swarmMode?' Director: build toward a concrete payoff or complication of an existing thread; no new mystery until an old one advances. Use the existing cast, not invented replacements.':''),Math.min(s.swarmMode?360:190,part(.10)));
         add('cast','PLAYER IDENTITY AND ACTING CHARACTER',playerName+': '+this.clip(meta.player?.description||meta.player?.short_description||'',200)+'\n'+actor+'\n'+(s.evolved_characters?.[char.id]||char.description||''),part(.13));
         add('system','DIRECTOR / EVENT', [meta.extra?.directive,c.customInstruction,decisive?'':c.event_master_prompt,meta.extra?.objective,meta.extra?.thoughts].filter(Boolean).join('\n'),part(.08));
         const conditions=narrating?this.confirmedConditions(meta):[];
@@ -363,12 +400,11 @@ const StoryMemory = {
     },
     intent(text){
         const t=this.clean(text).toLowerCase(),out=new Set();
-        const kinds={shutdown:/\b(?:shut\s*down|shutdown|power\s*off|switch\s*off|turn\s*off|deactivat\w*|disconnect\w*)\b/,reset:/\b(?:reset|reboot|restart|recalibrat\w*)\b/,inspect:/\b(?:scan\w*|diagnostic\w*|sweep\w*|inspect\w*|analy[sz]\w*|investigat\w*|examin\w*|search\w*|deep dive|check\w*)\b/,move:/\b(?:walk\w*|mov\w*|approach\w*|enter\w*|travel\w*|follow\w*|leave|left|depart\w*|retreat\w*|withdraw\w*|withdrew|flee|fled|escape\w*|disengage\w*|run\s+away|ran\s+away|back\s+away|pull\s+away)\b/,speak:/\b(?:ask\w*|tell\w*|speak\w*|talk\w*|reply|respond\w*)\b/,wait:/\b(?:wait\w*|pause\w*|observ\w*|watch\w*|play along|stand by|hold position)\b/,open:/\b(?:open\w*|unlock\w*|close\w*|lock\w*)\b/,attack:/\b(?:fire|shoot\w*|attack\w*|strike|hit)\b/};
+        const kinds={shutdown:/\b(?:shut\s*down|shutdown|power\s*off|switch\s*off|turn\s*off|deactivat\w*|disconnect\w*)\b/,reset:/\b(?:reset|reboot|restart|recalibrat\w*)\b/,inspect:/\b(?:scan\w*|diagnostic\w*|sweep\w*|inspect\w*|analy[sz]\w*|investigat\w*|examin\w*|search\w*|deep dive|check\w*)\b/,move:/\b(?:walk\w*|mov\w*|approach\w*|enter\w*|travel\w*|arriv\w*|follow\w*|track\w*|leave|left|depart\w*|retreat\w*|withdraw\w*|withdrew|flee|fled|escape\w*|disengage\w*|run\s+away|ran\s+away|back\s+away|pull\s+away)\b/,speak:/\b(?:ask\w*|tell\w*|speak\w*|talk\w*|reply|respond\w*)\b/,wait:/\b(?:wait\w*|pause\w*|observ\w*|watch\w*|nod\w*|play along|stand by|hold position)\b/,open:/\b(?:open\w*|unlock\w*|close\w*|lock\w*)\b/,attack:/\b(?:fire|shoot\w*|attack\w*|strike|hit)\b/};
         for(const [k,re] of Object.entries(kinds))if(re.test(t))out.add(k);return out;
     },
     playerActionProblem(text,meta){
-        if(!this.narrator(meta))return '';
-        const history=this.messages(meta.history,meta.components.charToAct.id),last=history.at(-1),pending=this.isPlayer(last,meta.player)?last:null;
+        const {pending}=this.sceneTurn(meta);
         if(!pending)return '';
         const action=this.clean(pending.content),allowed=this.intent(action);
         const retreat=this.retreatRequested(action);
@@ -377,7 +413,7 @@ const StoryMemory = {
         const prose=this.clean(text).replace(/"[^"]*"|“[^”]*”|‘[^’]*’/gu,' ').replace(/\[STATE:[^\]]*\]/gi,' ');
         // Match the voluntary verb, not nouns or consequences further down its
         // clause. "You scan a map showing an open door" is a valid scan.
-        const strong=/\byou(?:['’]ve|['’]d| had| have)?\s+(?:been\s+)?(?:(?:quickly|slowly|carefully|meticulously|instinctively|suddenly|cautiously|immediately|then|deliberately|just|again|now)\s+)*(?:(?:initiat\w*|execut\w*|perform\w*|beg[ai]n|commenc\w*|decid\w*|select\w*|activat\w*|ran|run)\s+(?:to\s+|a\s+|an\s+|the\s+|full\s+|system\s+|another\s+|new\s+|your\s+|own\s+)*)?(shut\s*down|power\s*off|switch\s*off|turn\s*off|deactivat\w*|disconnect\w*|reboot\w*|reset\w*|restart\w*|recalibrat\w*|scan\w*|diagnostic\w*|sweep\w*|inspect\w*|analy[sz]\w*|investigat\w*|examin\w*|search\w*|check\w*|approach\w*|enter\w*|walk\w*|moved|move|depart\w*|leave|left|retreat\w*|withdraw\w*|flee|fled|escape\w*|disengage\w*|run\s+away|ran\s+away|fire\w*|shoot\w*|attack\w*|open\w*|unlock\w*|close\w*|lock\w*)\b/giu;
+        const strong=/\byou(?:['’]ve|['’]d| had| have)?\s+(?:been\s+)?(?:(?:quickly|slowly|carefully|meticulously|instinctively|suddenly|cautiously|immediately|then|deliberately|just|again|now)\s+)*(?:(?:initiat\w*|execut\w*|perform\w*|beg[ai]n|commenc\w*|decid\w*|select\w*|activat\w*|ran|run)\s+(?:to\s+|a\s+|an\s+|the\s+|full\s+|system\s+|another\s+|new\s+|your\s+|own\s+)*)?(shut\s*down|power\s*off|switch\s*off|turn\s*off|deactivat\w*|disconnect\w*|reboot\w*|reset\w*|restart\w*|recalibrat\w*|scan\w*|diagnostic\w*|sweep\w*|inspect\w*|analy[sz]\w*|investigat\w*|examin\w*|search\w*|check\w*|approach\w*|enter\w*|walk\w*|follow\w*|track\w*|moved|move|depart\w*|leave|left|retreat\w*|withdraw\w*|flee|fled|escape\w*|disengage\w*|run\s+away|ran\s+away|fire\w*|shoot\w*|attack\w*|open\w*|unlock\w*|close\w*|lock\w*)\b/giu;
         for(const match of prose.matchAll(strong)){
             const got=this.intent(match[1]);if(this.retreatRequested(match[1]))got.add('move');
             // Opening the map/file/display to inspect it is part of that action.
@@ -391,6 +427,7 @@ const StoryMemory = {
         if(retreat&&!this.retreatResolved(prose))return 'retreat action not resolved at the start';
         if(this.readinessRequested(action)&&!this.readinessResolved(prose))return 'readiness action not resolved at the start';
         if(allowed.has('shutdown')&&!/\b(?:shut\s*(?:down|off)|shutdown|power(?:ed|s)?\s*(?:off|down|cut|fail|drop|dies|died|stops)|switch(?:ed|es)?\s*off|turn(?:ed|s)?\s*off|deactivat\w*|blackout|(?:went|goes|turns?|turned|grew|grows|becomes?|became|falls?|fell|is|are)\s+(?:dark|black|silent|quiet|still|offline|inactive|unresponsive)|(?:screen|lights?|display|terminal|assistant|systems?)\w*[^.!?\n]{0,40}(?:dark|black|silent|quiet|offline|fade|flicker(?:s|ed)? out|extinguish|stop|cease|die)|(?:silenc|disconnect|cutting|cut off|refus|prevent|block|fail|deni|denied|unable|cannot|override)\w*)\b/i.test(lead))return 'shutdown action not resolved at the start';
+        if(/^\s*(?:i\s+)?(?:open|unlock)\s+(?:the|a|an|my|your)\s+[^.!?]+[.!?]?$/i.test(action)&&! /\b(?:opened|opens|open|unlocked|unlocks|clicks? (?:free|open)|gave way|gives way|lid (?:lifts|rose|rises)|inside|contents|locked|jammed|blocked|stuck|sealed|cannot|unable|refus\w*|requires? (?:a|the) key)\b/i.test(prose))return 'opening action not resolved';
         if(allowed.has('reset')&&!/\b(?:reset|reboot|restart|recalibrat\w*|refus\w*|block\w*|failed?|cannot|unable|boot\w*|reinitializ\w*|restore\w*|refresh\w*)\b/i.test(lead))return 'reset action not resolved at the start';
         return '';
     },
@@ -416,7 +453,6 @@ const StoryMemory = {
         return [...off.keys()].filter(entity=>!new RegExp('\\b'+entity+'\\b','i').test(action)||!/\b(?:switch on|turn on|power on|restart|reboot|reactivate|restore|reconnect)\b/i.test(action));
     },
     conditionProblem(text,meta){
-        if(!this.narrator(meta))return '';
         const conditions=this.confirmedConditions(meta);
         if(!conditions.length)return '';
         const prose=this.clean(text).replace(/"[^"]*"|“[^”]*”/gu,' ');
@@ -429,17 +465,16 @@ const StoryMemory = {
         return '';
     },
     progressionCode(issue){
-        return ({'confirmed persistent condition contradicted':'continuity-contradiction','repeated the opening or earlier narration':'repeated-opening','narrated as the player instead of the narrator':'player-voice','unrequested player action instead of the selected action':'unrequested-action','shutdown action not resolved at the start':'shutdown-unresolved','reset action not resolved at the start':'reset-unresolved','retreat action not resolved at the start':'retreat-unresolved','readiness action not resolved at the start':'readiness-unresolved','model connection interrupted':'transport-interrupted','model response timed out':'stream-timeout','recycled several earlier scene paragraphs':'recycled-scene','empty reply':'empty','incomplete ending':'incomplete'})[issue]||'other';
+        return ({'confirmed map arrival not established':'location-unresolved','confirmed map location contradicted':'location-contradiction','confirmed persistent condition contradicted':'continuity-contradiction','repeated the opening or earlier narration':'repeated-opening','narrated as the player instead of the narrator':'player-voice','unrequested player action instead of the selected action':'unrequested-action','shutdown action not resolved at the start':'shutdown-unresolved','reset action not resolved at the start':'reset-unresolved','opening action not resolved':'opening-unresolved','retreat action not resolved at the start':'retreat-unresolved','readiness action not resolved at the start':'readiness-unresolved','model connection interrupted':'transport-interrupted','model response timed out':'stream-timeout','recycled several earlier scene paragraphs':'recycled-scene','empty reply':'empty','incomplete ending':'incomplete'})[issue]||'other';
     },
     recoveryPrompt(meta,tokens=224){
-        const s=meta.state,c=meta.components,h=this.messages(meta.history,c.charToAct.id),last=h.at(-1),pending=this.isPlayer(last,meta.player)?last:null;
-        const prior=[...h].reverse().find(m=>!this.isPlayer(m,meta.player));
+        const s=meta.state,c=meta.components,{pending,priorAI:prior,move,arrived}=this.sceneTurn(meta);
         const action=pending?this.clean(pending.content):'Continue from the current scene.';
         // Preserve the exact pending action, within the original request budget.
         // Do not resend thousands of characters of lore, rejected prose or instructions.
         const scene=this.retreatRequested(action)?this.retreatScene(prior?.content,500):this.resolvedScene(prior?.content,500);
         const actor=c.charToAct.name||'Narrator',name=this.clip(meta.player?.name||'the player',80);
-        const role=this.narrator(meta)?'Narrate in second person, as the world, not as '+name+'.':'Respond as '+actor+'.';
+        const role=(this.narrator(meta)?'Narrate in second person, as the world, not as '+name+'.':'Respond as '+actor+' only; never act for the player.')+(move?' Confirmed location: '+move.name+'.'+(arrived?' Establish arrival here in the first sentence.':''):'');
         const issue=meta.retryReason||'the draft did not answer the action';
         const facts=this.clip([s.reader_pins||'',...this.confirmedConditions(meta).map(x=>x+' remains off')].filter(Boolean).join('; '),260);
         const rule=this.actionDirective(action);
@@ -479,7 +514,7 @@ const StoryMemory = {
         const high=scores.filter(v=>v>=.67).length;
         return high>=3&&high>=Math.ceil(paras.length*.6);
     },
-    invalidTurn(text,meta){return this.repeated(text,meta)?'repeated the opening or earlier narration':this.wrongVoice(text,meta)?'narrated as the player instead of the narrator':this.playerActionProblem(text,meta)||this.conditionProblem(text,meta)||(this.recycledScene(text,meta)?'recycled several earlier scene paragraphs':'');},
+    invalidTurn(text,meta){return this.repeated(text,meta)?'repeated the opening or earlier narration':this.wrongVoice(text,meta)?'narrated as the player instead of the narrator':this.locationProblem(text,meta)||this.playerActionProblem(text,meta)||this.conditionProblem(text,meta)||(this.recycledScene(text,meta)?'recycled several earlier scene paragraphs':'');},
     // The local CYOA path needs only one copy of the active scene, not the
     // old nested prompt plus another copy of the same ending and instructions.
     actionTokenLimit(state,meta,configured){
@@ -504,7 +539,7 @@ const StoryMemory = {
         }
         const max=Math.max(750,Math.min(1500,this.budget(state,192)-320));
         const escape=recent.length&&this.retreatRequested(recent.at(-1));
-        const rule=(escape?'Respect the latest decision to leave. Offer follow-through or a different next step, not four variations on investigating the old danger. ':'')+'Suggest four distinct plausible actions for '+this.clip(player?.name||'the player',80)+'. Return exactly four numbered lines (1–4), each a short direct action or spoken line, 6–14 words. No Markdown, labels, explanations, intentions, or outcomes. Base each on the latest event. Do not repeat completed actions.';
+        const rule=(escape?'Respect the latest decision to leave. Offer follow-through or a different next step, not four variations on investigating the old danger. ':'')+'Suggest four distinct plausible actions for '+this.clip(player?.name||'the player',80)+'. Return exactly four numbered lines (1–4), each a short direct action or spoken line, 6–14 words. No Markdown, labels, explanations, intentions, or outcomes. Use four different intentions: advance/act, obtain a specific answer, interact, or withdraw/change approach. No synonymous observation choices. Do not repeat completed actions.';
         const prior=recent.length?'\nCompleted player actions (do not repeat): '+this.clip(recent.join(' | '),Math.floor(max*.15)):'';
         const pinned=typeof state.reader_pins==='string'&&state.reader_pins.trim()?'\nPinned plot facts: '+this.excerpt(state.reader_pins,Math.floor(max*.12),last?.content||''):'';
         const sceneLabel='\nLatest scene ending (use this, not the opening):\n',suffix='\nFour actions:';

@@ -89,7 +89,7 @@ const MobileAgents = {
                     this.queue.splice(i,1);this.recordTiming(old,null,'cancelled',old.options);old.reject(new DOMException('Superseded by newer scene','AbortError'));
                 }
             }
-            this.queue.push({api,prompt,json,signal,silent,options,key,agent,resolve,reject,queuedAt:this.clock(),scene:agent==='visual'||agent==='choices'?this.sceneKey():null});
+            this.queue.push({api,prompt,json,signal,silent,options,key,agent,resolve,reject,queuedAt:this.clock(),scene:agent==='visual'||agent==='choices'||(agent==='turnAnalysis'&&!this.flags(this.state()).stats&&!this.flags(this.state()).journal)?this.sceneKey():null});
             this.schedule();
         });
     },
@@ -129,7 +129,7 @@ const MobileAgents = {
             if(j.agent&&budgets[j.agent]){
                 opts.max_tokens=opts.max_tokens||budgets[j.agent];
                 opts.readerAuxiliary=true;
-                opts.timeoutMs=opts.timeoutMs||90000;
+                opts.timeoutMs=opts.timeoutMs||60000;
                 opts.skipCharacterStops=true;
             }
             const result=await j.api.callAI(j.prompt,j.json,controller.signal,j.silent,opts);

@@ -175,3 +175,45 @@ Local single-cell map generation now requests name, description and visual lines
 - Diagnostics offers isolated 1,000-, 10,000-, 100,000- and 1,200,000-word endurance checkpoints. When inline choices are absent, endurance uses clearly counted scripted actions instead of an extra inference request. Rejected turns and evaluator calls are counted separately. The original 100-hour checkpoint remains compatible; shorter tests use different databases.
 - Diagnostics > Compare local and free cloud AI: paste your own OpenRouter key, explicitly request the zero-price catalog, choose an exact free model, then run. Zero prompt/completion pricing and any catalog request surcharge are checked. Cloud requests are capped at zero price; no paid or alternate model fallback. Both models receive the same fictional initial premise, action sequence, sampling settings, and output budget. Each model advances its own story. Failed turns are marked, with fixture reset for subsequent checks; accepted words, time, attempts, and per-turn validation are exported. No saved story text or API keys are sent to the comparison, and no secret or local model filename is exported. Cloud model ID is public. Regular diagnostics remain offline except for loopback.
 - The comparison is not a literary-quality certification; full local story arc and endurance still check heuristic quality, and real device/model performance must be measured independently.
+
+## 3.1 Android: state authority, lighter agents and progression regressions
+
+The 3.0 real-story transcript exposed a problem that the isolated passage tests
+did not cover: automatic location analysis could call the movement controller,
+which then generated another response, even without the reader choosing travel.
+3.1 makes the map-confirmation event authoritative and removes that automatic
+movement side effect. Existing saved system events remain readable. The next
+arrival prompt is anchored to the confirmed destination, not the old scene;
+high-confidence contradictory location assertions are rejected. Text-only
+travel can remain narrative-only until the reader confirms the map location.
+No existing saved story, prompt customization, or map tile is rewritten.
+
+The local Director now makes one normal validated story request with a causal
+beat cue; explicit NPC selection, regeneration, event chance and attachments
+remain supported. Any uses an active narrator for physical/world actions and
+routes explicit named dialogue to the addressed NPC where possible. Player
+agency checks now apply to NPCs as well as narrators. Choice generation asks
+for different intents and filters redundant observation variants. Shorter local
+persona and turn-analysis inputs reduce prefill while retaining extraction
+contracts and privacy. The original memory index still retrieves distant facts.
+The diagnostics now exercise confirmed movement, NPC player takeover, choice
+diversity and concrete opening outcomes, and report full-arc rejection reasons.
+
+Free comparison checks the live zero-priced catalogue, keeps the exact selected
+model and zero-price caps, permits backup providers for that same free model,
+and stops on 404/429/authorization/availability failures instead of scoring
+unavailable requests as bad prose. Local results are reused for up to 15
+minutes in the same session, with an explicit fresh-run checkbox. No API key
+or private story is included in diagnostic reports. Free quota and capacity are
+outside app control. The local CPU remains the throughput ceiling for a genuine
+1.2-million-word generated endurance run.
+
+Research informing the design:
+- Anthropic, Building effective agents: https://www.anthropic.com/research/building-effective-agents
+- Anthropic, Effective context engineering for AI agents: https://www.anthropic.com/research/effective-context-engineering-for-ai-agents
+- Park et al., Generative Agents: https://arxiv.org/abs/2304.03442
+- inklewriter interactive branching: https://www.inklestudios.com/inklewriter/getting-started/
+- OpenRouter provider selection and limits: https://openrouter.ai/docs/guides/routing/provider-selection and https://openrouter.ai/docs/api_reference/limits
+
+Regression tests use synthetic originals and mocked inference. Physical Android
+and live local/cloud literary quality require the on-device tests.

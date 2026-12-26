@@ -92,6 +92,7 @@ python3 ../../../../scripts/reader-performance-optimize.py index.html
 python3 ../../../../scripts/action-recovery-optimize.py index.html
 python3 ../../../../scripts/fullscreen-optimize.py index.html
 python3 ../../../../scripts/story-quality-optimize.py index.html
+python3 ../../../../scripts/story-state-optimize.py index.html
 
 # Exercise all regression suites against the fully assembled app.
 node ../../../../tests/mobile-edition.test.cjs index.html

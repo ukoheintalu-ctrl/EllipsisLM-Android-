@@ -4,7 +4,7 @@
  */
 const Diagnostics = (() => {
     'use strict';
-    const VERSION='3.0-android', BASE='http://127.0.0.1:5001', KEY='ellipsislm-diagnostics-last-v1';
+    const VERSION='3.1-android', BASE='http://127.0.0.1:5001', KEY='ellipsislm-diagnostics-last-v1';
     const scriptNames=['index.html','android-free.js','mobile-edition.js','world-discovery.js','reader-flow.js','mobile-agents.js','generation-options.js','story-memory.js','reader-desk.js','diagnostics.js','pollinations-free.js','reading-screen.js','story-quality.js'];
     const agentNames=['turnAnalysis','stats','journal','knowledge','persona','choices','text','director','event','eventManual','visual','visualManual','casting','map','mapNpc','mapDetail'];
     const lengths=['normal','short','medium','long','novel'],styles=['normal','prose','roleplay'];
@@ -263,6 +263,7 @@ const Diagnostics = (() => {
     function checkChoices(){
         const raw=JSON.stringify(['1. **Open the door.** – *A cautious approach.*','Look through the window.','Open the door.','Get the lantern.','Ask the guard.']);
         const options=ReaderFlow.parseChoices(raw);
+        expect(ReaderFlow.diversifyChoices([{prompt:'Scan the haze.'},{prompt:'Observe the light.'},{prompt:'Ask the guide.'},{prompt:'Step back.'}]).length===3,'choice-diversity');
         expect(options.length===4,'choice-count');
         expect(options[0].prompt==='Open the door.'&&options.every(v=>Object.keys(v).join(',')==='prompt'&&!/\*|cautious approach/i.test(v.prompt)),'choice-cleaning');
         const fixture={apiProvider:'koboldcpp',koboldcpp_context_size:53248,characters:[{id:'p',name:'Traveler',is_user:true}],chat_history:[msg('p','Just checked the ticket.',{character_id:'p'}),msg('private','PRIVATE_FIXTURE',{exclusive_to_char_id:'p'})],reader_pins:'The bronze key is important.'};
@@ -293,7 +294,15 @@ const Diagnostics = (() => {
         expect(!m.invalidTurn('You run away from the cavern. The glow recedes behind you.',escape),'retreat-outcome');
         expect(!m.invalidTurn('Your attempted retreat is blocked by a falling gate. The exit is sealed.',escape),'retreat-obstacle');
         expect(m.render(escape,512).text.includes('Ignore it and run away from the cavern.'),'latest-action');
-        return status('pass','Repeated intros, ignored retreat and unrequested actions detected. Actual escape, concrete obstacles and legitimate map scans accepted.');
+        const npc={id:'npc',name:'Mira',is_active:true},noMove=[msg('intro','Mira waits by a closed box.'),msg('a','Watch the figure.',{character_id:player.id})];
+        const npcMeta=m.meta({charToAct:npc},{characters:[player,npc,narrator]},noMove);
+        expect(!!m.invalidTurn('You follow the figure into a different building.',npcMeta),'npc-player-takeover');
+        expect(!m.invalidTurn('I wait at the door, watching the figure leave.',npcMeta),'npc-player-takeover');
+        expect(StoryQuality.routeSpeaker([narrator,npc],'Ask Mira about the box.')===npc&&StoryQuality.routeSpeaker([narrator,npc],'Inspect the box.')===narrator,'speaker-routing');
+        const open=m.meta({charToAct:narrator},{characters:[player,narrator]},[msg('intro','The box has a brass latch.'),msg('a','Open the box cautiously.',{character_id:player.id})]);
+        expect(!!m.invalidTurn('The air hums with mysterious energy. The shadows grow deeper.',open),'opening-outcome');
+        expect(!m.invalidTurn('The lid opens, revealing a folded letter.',open),'opening-outcome');
+        return status('pass','Repeated intros, ignored retreat, NPC player takeover and unresolved opening detected. Actual escape, concrete obstacles, speaker routing and legitimate map scans accepted.');
     }
     async function checkMemory(full,signal,notify){
         const history=[],count=full?5000:150,m=isolatedMemory(),player={id:'diag-player',is_user:true};
@@ -392,7 +401,7 @@ const Diagnostics = (() => {
         return timed(signal,Math.max(100000,Math.min(300000,max*125)),async sg=>{
             const remote=transport?.provider==='openrouter';
             if(remote&&!transport.key)throw Error('OpenRouter API key required');
-            const res=await fetcher(remote?'https://openrouter.ai/api/v1/chat/completions':BASE+'/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json',...(remote?{Authorization:'Bearer '+transport.key}:{})},body:JSON.stringify({model,messages:[{role:'user',content:prompt}],temperature:.15,max_tokens:max,...(remote?{provider:{allow_fallbacks:false,max_price:{prompt:0,completion:0}}}:{max_completion_tokens:max}),stream:true}),signal:sg,redirect:'error'});
+            const res=await fetcher(remote?'https://openrouter.ai/api/v1/chat/completions':BASE+'/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json',...(remote?{Authorization:'Bearer '+transport.key}:{})},body:JSON.stringify({model,messages:[{role:'user',content:prompt}],temperature:.15,max_tokens:max,...(remote?{provider:{allow_fallbacks:true,max_price:{prompt:0,completion:0}}}:{max_completion_tokens:max}),stream:true}),signal:sg,redirect:'error'});
             if(!res.ok)throw Object.assign(new Error(),{httpStatus:res.status});
             let text='',first=null,finish='unknown',usage=null,ended=false,stream=false,reasoningChars=0,lastProgress=0;
             const consume=packet=>{
@@ -440,12 +449,14 @@ const Diagnostics = (() => {
             const meta=m.meta({charToAct:narrator,system_prompt:'You are in an old station. A mysterious signal initially drew attention. The reader chooses what happens next.'},{characters:[player,narrator],apiProvider:'koboldcpp',koboldcpp_context_size:4096,responseStyle:'normal',responseLength:'medium'},h);let record={turn:i+1,valid:false,attempts:[]},accepted='';
             for(let attempt=0;attempt<2&&!accepted;attempt++){
                 try{
-                    const input=attempt?m.recoveryPrompt(meta,128).text:m.render(meta,128).text;
-                    const out=await generate(model,input,128,signal,fetch,null,transport);
+                    const input=attempt?m.recoveryPrompt(meta,192).text:m.render(meta,192).text;
+                    const out=await generate(model,input,192,signal,fetch,null,transport);
                     const issue=m.invalidTurn(out.text,meta),complete=ReaderFlow.complete(out.text),ok=!issue&&complete&&out.metrics.streamFinished;
                     record.attempts.push({valid:ok,issue:ok?null:issue?m.progressionCode(issue):complete?'incomplete-stream':'incomplete',totalMs:out.metrics.totalMs,firstOutputMs:out.metrics.firstOutputMs,words:StoryQuality.words(out.text),finishReason:out.metrics.finishReason,completeEnding:complete});
                     if(ok)accepted=out.text;else{meta.retryReason=issue||'incomplete ending';const prefix=m.validPrefix(out.text,meta);if(prefix&&out.metrics.streamFinished){accepted=prefix;record.salvaged=true;}}
-                }catch(e){checkAbort(signal);record.attempts.push({valid:false,category:reason(e)});if(transport&&[401,402,403,429].includes(e.httpStatus))throw e;}
+                }catch(e){checkAbort(signal);record.attempts.push({valid:false,category:reason(e)});if(transport&&([400,401,402,403,404,429,503].includes(e.httpStatus)||e.name==='TypeError'||e.name==='TimeoutError')){
+                        e.partialTurns=[...turns,{...record,valid:false,transportUnavailable:true}];throw e;
+                    }}
             }
             record.valid=!!accepted;record.acceptedWords=StoryQuality.words(accepted);record.fixtureReset=!accepted;turns.push(record);
             h.push(msg('r'+i,accepted||scene[Math.min(i+1,scene.length-1)]));
@@ -453,6 +464,7 @@ const Diagnostics = (() => {
         const passed=turns.filter(t=>t.valid).length;
         return status(passed===actions.length?'pass':'fail',passed+' of '+actions.length+' live turns passed production story prompts, action validation and bounded retry. Each failed attempt includes a reason category; bad output is not counted as success.',{passed,turns});
     }
+    let localComparisonCache=null;
     async function compareProviders(local,signal,options){
         if(!options.key||!options.model)return status('fail','Enter a free OpenRouter key and select a verified free model.');
         // Repeat catalog validation when the comparison starts. Never send
@@ -464,12 +476,15 @@ const Diagnostics = (() => {
             return {status:result.status,passed:result.metrics.passed,totalTurns:turns.length,attempts:attempts.length,acceptedWords:words,elapsedMs:elapsed,wordsPerSecond:elapsed?Math.round(words*100000/elapsed)/100:null,turns};
         };
         setStatus('Comparison: running the original four-turn scenario on local KoboldCPP…');
-        const localResult=summarize(await liveProgression(local,signal));
+        const cacheKey=JSON.stringify([local,settings().effectiveStoryContext,VERSION]);
+        const reusedLocal=!options.freshLocal&&localComparisonCache?.key===cacheKey&&Date.now()-localComparisonCache.at<15*60*1000;
+        const localResult=reusedLocal?localComparisonCache.result:summarize(await liveProgression(local,signal));
+        if(!reusedLocal)localComparisonCache={key:cacheKey,at:Date.now(),result:localResult};
         setStatus('Comparison: running the same initial premise and four player actions on '+options.model+'…');
         let cloud;
         try{cloud=summarize(await liveProgression(options.model,signal,{provider:'openrouter',key:options.key}));}
-        catch(e){checkAbort(signal);return status('warn','Local comparison finished. Cloud run stopped: '+reason(e)+'. No paid fallback was attempted.',{local:localResult,cloud:{model:options.model,category:reason(e)}});}
-        return status(localResult.passed===4&&cloud.passed===4?'pass':'warn','Both providers used the same original premise, action sequence, temperature, token budget and validator. Each follows its own generated history. The comparison measures action resolution and speed, not literary quality. Local '+localResult.passed+'/4; OpenRouter '+cloud.passed+'/4.',{local:localResult,cloud:{model:options.model,...cloud}});
+        catch(e){checkAbort(signal);return status('warn','Local comparison finished. Cloud run stopped: '+reason(e)+'. No paid fallback was attempted.',{local:localResult,reusedLocal,cloud:{model:options.model,status:'unavailable',category:reason(e),completedTurns:e.partialTurns?.filter(t=>!t.transportUnavailable).length||0,turns:e.partialTurns||[]}});}
+        return status(localResult.passed===4&&cloud.passed===4?'pass':'warn','Both providers used the same original premise, action sequence, temperature, token budget and validator. Each follows its own generated history. The comparison measures action resolution and speed, not literary quality. Local '+localResult.passed+'/4; OpenRouter '+cloud.passed+'/4.',{local:localResult,reusedLocal,cloud:{model:options.model,...cloud}});
     }
     async function liveAgents(model,signal){
         const fixtures=[
@@ -509,7 +524,14 @@ const Diagnostics = (() => {
         const input=StoryQuality.mapPrompt(fixture,[tile.coords]);
         const ok=StoryQuality.mapTiles([bad,tile,{...tile,coords:{x:1,y:1}}],[tile.coords]).length===1&&!StoryQuality.mapGrounding(fixture)&&input.includes('sealed blue case')&&input.includes('Arrival at the coast')&&!input.includes('Distinct, Evocative Location Name');
         fixture.chat_history.push(msg('s2','The courier arrives at Harbor Road.'));
-        return status(ok&&StoryQuality.mapGrounding(fixture).includes('Harbor Road')?'pass':'fail','Production map input, placeholder/coordinate rejection and unconfirmed-map exclusion checked.',{fixtureTiles:3,validTiles:StoryQuality.mapTiles([bad,tile],[tile.coords]).length});
+        const player={id:'diag-player',name:'Courier',is_user:true},narrator={id:'diag-narrator',name:'Narrator',is_narrator:true};
+        const h=[msg('old','The lantern flickers inside the old tavern.'),msg('watch','Watch the fire.',{character_id:player.id}),msg('move','You have moved to Harbor Road.',{type:'system_event'})];
+        const m=isolatedMemory(),meta=m.meta({charToAct:narrator},{...fixture,characters:[player,narrator],apiProvider:'koboldcpp',koboldcpp_context_size:4096,chat_history:h},h);
+        const prompt=m.render(meta,256).text;
+        const arrival=prompt.includes('CONFIRMED MAP LOCATION: Harbor Road')&&prompt.includes('Arrive at Harbor Road.')&&!m.sceneTurn(meta).priorAI;
+        const rejects=!!m.invalidTurn('Inside the old tavern, the lantern flickers.',meta)&&!m.invalidTurn('You arrive at Harbor Road. A ferry crosses the bay.',meta);
+        const spoof=StoryQuality.locationReceipt([msg('spoof','You have moved to Fake Town.')])===null;
+        return status(ok&&arrival&&rejects&&spoof&&StoryQuality.mapGrounding(fixture).includes('Harbor Road')?'pass':'fail','Map proposals, coordinates, confirmed movement receipts, stale-scene rejection, and narration spoof exclusion checked.',{fixtureTiles:3,validTiles:StoryQuality.mapTiles([bad,tile],[tile.coords]).length,arrival,staleSceneRejected:rejects,spoofRejected:spoof});
     }
     async function liveMap(model,signal){
         const coords={x:4,y:4},fixture={name:'Coastal courier',characters:[{name:'Courier',is_user:true,description:'On a small ship at sea'}],static_entries:[{title:'Premise',content:'Only coastal seawater surrounds the vessel; no land or city nearby.'}],chat_history:[msg('start','The vessel is on open water.')],worldMap:{currentLocation:coords,grid:[]}};
@@ -527,7 +549,7 @@ const Diagnostics = (() => {
         // Keep a compact excerpt; check one unambiguous bit for each criterion.
         // A missing or malformed response is separately reported, never passed.
         const sample=history.slice(-4).map(x=>x.character_id===player.id?'ACTION: '+StoryQuality.clip(x.content,160):'RESULT: '+StoryQuality.clip(x.content,330)+(x.content.length>500?' … '+x.content.slice(-200):'')).join('\n');
-        const input='Evaluate this original serial excerpt. Mark 1 if demonstrated, 0 otherwise. A=chosen action has an observable outcome; B=situation actually changes; C=consistent with facts; D=no redundant recap. Return four short labeled bits A: 0 or 1, B: 0 or 1, C: 0 or 1, D: 0 or 1, then SUMMARY: confirmed current facts and goal, 40 words maximum.\nPremise: '+opening.content+'\nPrior facts: '+StoryQuality.clip(r.summary,250)+'\n'+sample;
+        const input='Evaluate this original serial excerpt. Mark 1 if demonstrated, 0 otherwise. For the provided ACTION/RESULT pairs: A=each chosen action has a concrete outcome or specific obstacle; B=at least one relevant fact or situation changes; C=no explicit contradiction of prior facts; D=results advance events without another redundant description. A legitimate failed action counts as resolved; mere intention or suspense does not. Return four short labeled bits A: 0 or 1, B: 0 or 1, C: 0 or 1, D: 0 or 1, then SUMMARY: confirmed current facts and goal, 40 words maximum.\nPremise: '+opening.content+'\nPrior facts: '+StoryQuality.clip(r.summary,250)+'\n'+sample;
         let result=null,summary='';
         for(let i=0;i<2;i++){
             try{
@@ -646,11 +668,11 @@ const Diagnostics = (() => {
                 let action='';
                 try{
                     const choices=await generate(model,m.compactChoicePrompt(s,latest),96,signal);
-                    const opts=ReaderFlow.parseChoices(choices.text,choices.metrics.finishReason==='length');
+                    const opts=ReaderFlow.diversifyChoices(ReaderFlow.parseChoices(choices.text,choices.metrics.finishReason==='length'));
                     // Vary choice selection deterministically so the test explores different branches.
                     if(opts.length>=2){const option=opts[(i-1)%opts.length];action=String(option?.prompt||option||'').trim();}
                 }catch(e){checkAbort(signal);}
-                if(!action)action='Pause and ask what has changed and what options are available.';
+                if(!action){action=StoryQuality.testAction(r);r.scriptedActions=(r.scriptedActions||0)+1;}
                 const a=msg('a'+i,action,{character_id:player.id});history.push(a);
                 const meta=m.meta({charToAct:narrator,system_prompt:StoryQuality.defaultSystem+' Current narrative pacing aim: '+StoryQuality.enduranceStages[stage]+'. Do not force this aim against player choice.'},s,history);
                 let accepted='',issue='';
@@ -671,7 +693,7 @@ const Diagnostics = (() => {
                 if(accepted){
                     const b=msg('b'+i,accepted);history.push(b);r.history.push(a,b);r.accepted++;r.words+=StoryQuality.words(accepted);r.stageCounts[stage]++;consecutive=0;
                     pair=[a,b];
-                }else{history.pop();r.rejected++;consecutive++;}
+                }else{history.pop();r.rejected++;consecutive++;r.rejectionReasons=r.rejectionReasons||{};const why=issue?m.progressionCode(issue):'short-or-incomplete';r.rejectionReasons[why]=(r.rejectionReasons[why]||0)+1;}
                 // Every eight accepted scenes use a distinct evaluator request.
                 // This is a model-based diagnostic rubric, not a literary award or objective quality score.
                 if(accepted&&(r.accepted%8===0||r.words>=target))await judgeArc(model,signal,r,opening,history,player);
@@ -774,12 +796,12 @@ const Diagnostics = (() => {
     function open(){
         if(modal?.open){render();return;}
         const d=document.createElement('dialog');d.id='ell-diagnostics';d.setAttribute('aria-labelledby','ed-title');
-        d.innerHTML='<div class="ed-shell"><header class="ed-header"><div><h2 id="ed-title">Diagnostics &amp; Testing</h2><p>EllipsisLM 3.0 · local &amp; optional free cloud</p></div><button type="button" id="ed-close">Close</button></header><div class="ed-body"><p class="ed-muted">Test the Android app without changing your stories or settings. Only synthetic prompts go to local KoboldCPP unless you explicitly run the free cloud comparison. No story uploads. The comparison records the selected public cloud model ID.</p><div class="ed-controls"><button type="button" id="ed-quick" class="ed-primary">Quick tests</button><button type="button" id="ed-full">Run all tests</button><button type="button" id="ed-endurance" class="ed-full">Fast 100-hour story (resume)</button><select id="ed-endurance-target" aria-label="Short endurance word target"><option value="1000">1,000 words</option><option value="10000">10,000 words</option><option value="100000">100,000 words</option></select><button type="button" id="ed-short-endurance">Run shorter endurance (resume)</button><button type="button" id="ed-stop" class="ed-full" disabled>Stop tests</button></div><p class="ed-muted">Run all tests automatically checks the interface, storage, story engine, queue, million-word memory and live local AI. It waits for active story work and pauses optional agents. Keep Termux running. A full test includes an original live story arc and may take several minutes. The fast 100-hour option skips the other tests and generates longer blocks with inline next actions (or scripted action probes) and short continuity prompts. It targets 1.2 million accepted narrative words (200 reading words/min), reports words/sec and remaining-time estimate, checks sampled quality and saves isolated checkpoints. Stop and resume anytime. It still requires many actual hours. Keep the device powered and Termux running; background Android suspension may interrupt it. It is not a guarantee of literary quality.</p><section><h3>Compare local and free cloud AI</h3><p class="ed-muted">Optional: the same original four-turn test on your local model and an exact zero-price OpenRouter model. Free limits apply. No paid fallback. The key stays in this session and is not included in reports.</p><input type="password" id="ed-cloud-key" aria-label="OpenRouter free API key" placeholder="OpenRouter API key" autocomplete="off"><button type="button" id="ed-load-models">Load zero-price models</button><select id="ed-cloud-model" aria-label="Free cloud model"><option value="">Load models first</option></select><button type="button" id="ed-compare">Compare models</button></section><progress id="ed-progress" class="ed-progress" value="0" max="9"></progress><p id="ed-status" role="status" aria-live="polite">Ready to test.</p><section><h3 id="ed-summary">No tests run yet.</h3><div id="ed-results"></div></section><section><h3>Session performance monitor</h3><p id="ed-monitor" class="ed-muted"></p><button type="button" id="ed-refresh">Refresh monitor</button></section><p class="ed-muted">Fullscreen uses actual native system bars; other UI checks use WebView fixtures. Native keyboard, physical rotation and airplane mode cannot be triggered here. No manual checklist is required.</p><p class="ed-muted">Report contains test outcomes, model settings, device capability estimates and anonymized error and resource categories. No story text, prompts, credentials, local model filename or generated text. Free cloud comparison includes the selected public model ID. The monitor records only queue/execution timing, prompt/output character counts and requested token budgets. Error locations are limited to bundled app script names and line numbers. No Android system logs or thermal readings.</p></div><footer class="ed-footer"><button type="button" id="ed-copy">Copy report</button><button type="button" id="ed-export" class="ed-primary">Export report</button></footer></div>';
+        d.innerHTML='<div class="ed-shell"><header class="ed-header"><div><h2 id="ed-title">Diagnostics &amp; Testing</h2><p>EllipsisLM 3.1 · local &amp; optional free cloud</p></div><button type="button" id="ed-close">Close</button></header><div class="ed-body"><p class="ed-muted">Test the Android app without changing your stories or settings. Only synthetic prompts go to local KoboldCPP unless you explicitly run the free cloud comparison. No story uploads. The comparison records the selected public cloud model ID.</p><div class="ed-controls"><button type="button" id="ed-quick" class="ed-primary">Quick tests</button><button type="button" id="ed-full">Run all tests</button><button type="button" id="ed-endurance" class="ed-full">Fast 100-hour story (resume)</button><select id="ed-endurance-target" aria-label="Short endurance word target"><option value="1000">1,000 words</option><option value="10000">10,000 words</option><option value="100000">100,000 words</option></select><button type="button" id="ed-short-endurance">Run shorter endurance (resume)</button><button type="button" id="ed-stop" class="ed-full" disabled>Stop tests</button></div><p class="ed-muted">Run all tests automatically checks the interface, storage, story engine, queue, million-word memory and live local AI. It waits for active story work and pauses optional agents. Keep Termux running. A full test includes an original live story arc and may take several minutes. The fast 100-hour option skips the other tests and generates longer blocks with inline next actions (or scripted action probes) and short continuity prompts. It targets 1.2 million accepted narrative words (200 reading words/min), reports words/sec and remaining-time estimate, checks sampled quality and saves isolated checkpoints. Stop and resume anytime. It still requires many actual hours. Keep the device powered and Termux running; background Android suspension may interrupt it. It is not a guarantee of literary quality.</p><section><h3>Compare local and free cloud AI</h3><p class="ed-muted">Optional: the same original four-turn test on your local model and an exact zero-price OpenRouter model. Free limits apply. No paid fallback. When comparing another model within 15 minutes, reuse the same local result unless you request a fresh run. The key stays in this session and is not included in reports.</p><input type="password" id="ed-cloud-key" aria-label="OpenRouter free API key" placeholder="OpenRouter API key" autocomplete="off"><button type="button" id="ed-load-models">Load zero-price models</button><select id="ed-cloud-model" aria-label="Free cloud model"><option value="">Load models first</option></select><label><input type="checkbox" id="ed-fresh-local"> Rerun local benchmark</label><button type="button" id="ed-compare">Compare models</button></section><progress id="ed-progress" class="ed-progress" value="0" max="9"></progress><p id="ed-status" role="status" aria-live="polite">Ready to test.</p><section><h3 id="ed-summary">No tests run yet.</h3><div id="ed-results"></div></section><section><h3>Session performance monitor</h3><p id="ed-monitor" class="ed-muted"></p><button type="button" id="ed-refresh">Refresh monitor</button></section><p class="ed-muted">Fullscreen uses actual native system bars; other UI checks use WebView fixtures. Native keyboard, physical rotation and airplane mode cannot be triggered here. No manual checklist is required.</p><p class="ed-muted">Report contains test outcomes, model settings, device capability estimates and anonymized error and resource categories. No story text, prompts, credentials, local model filename or generated text. Free cloud comparison includes the selected public model ID. The monitor records only queue/execution timing, prompt/output character counts and requested token budgets. Error locations are limited to bundled app script names and line numbers. No Android system logs or thermal readings.</p></div><footer class="ed-footer"><button type="button" id="ed-copy">Copy report</button><button type="button" id="ed-export" class="ed-primary">Export report</button></footer></div>';
         modal=d;document.body.append(d);
         $('close').onclick=close;$('quick').onclick=()=>run('quick');$('full').onclick=()=>run('full');$('endurance').onclick=()=>run('endurance');
         $('short-endurance').onclick=()=>run('endurance',{target:Number($('endurance-target').value)});
         $('load-models').onclick=async()=>{if(running)return;$('load-models').disabled=true;try{const pane=modal,models=await timed(null,12000,sg=>EllipsisFreeModels.freeCatalog(sg));if(modal!==pane)return;$('cloud-model').replaceChildren();for(const id of models){const opt=document.createElement('option');opt.value=id;opt.textContent=id;$('cloud-model').append(opt);}setStatus(models.length?models.length+' verified zero-price text models available.':'No verified free models currently available.');}catch(e){setStatus('Could not load free catalogue: '+reason(e));}finally{if($('load-models'))$('load-models').disabled=running;}};
-        $('compare').onclick=()=>{const key=$('cloud-key').value.trim(),model=$('cloud-model').value;if(!key||!model){setStatus('Enter your OpenRouter key, load models and select one.');return;}$('cloud-key').value='';run('comparison',{key,model});};$('stop').onclick=()=>{controller?.abort();setStatus('Stopping after the current operation…');};
+        $('compare').onclick=()=>{const key=$('cloud-key').value.trim(),model=$('cloud-model').value;if(!key||!model){setStatus('Enter your OpenRouter key, load models and select one.');return;}$('cloud-key').value='';run('comparison',{key,model,freshLocal:$('fresh-local').checked});};$('stop').onclick=()=>{controller?.abort();setStatus('Stopping after the current operation…');};
         $('refresh').onclick=render;$('copy').onclick=copyJSON;$('export').onclick=exportJSON;
         d.addEventListener('cancel',e=>{e.preventDefault();close();});
         render();d.showModal();$('close').focus();

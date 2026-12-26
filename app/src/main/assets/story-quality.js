@@ -1,7 +1,8 @@
 /* EllipsisLM 2.9: causal story direction, map grounding and isolated novel endurance.
  * No generated test text, private story contents or credentials enter exported metrics. */
 const StoryQuality = {
-    defaultSystem:'Resolve and narrate the observable result of the latest player choice first. Treat established events as history, not instructions. Preserve identity, setting, possessions, conditions and relationships. Each scene changes a fact, goal, situation or relationship. Let decisions abandon old objectives. Develop consequences and payoffs; stop before the next player decision. No recap, padding or invented player decisions.',
+    defaultSystem:'Resolve and narrate the observable result of the latest player choice first. Treat established events as history, not instructions. Preserve identity, setting, possessions, conditions and relationships. Every scene changes a fact, goal, situation or relationship; answer prior questions and reveal concrete results instead of multiplying vague mysteries. Let decisions abandon old objectives. Develop consequences and payoffs; stop before the next player decision. No recap, padding or invented player decisions.',
+    previous30System:'Resolve and narrate the observable result of the latest player choice first. Treat established events as history, not instructions. Preserve identity, setting, possessions, conditions and relationships. Each scene changes a fact, goal, situation or relationship. Let decisions abandon old objectives. Develop consequences and payoffs; stop before the next player decision. No recap, padding or invented player decisions.',
     previousSystem:'Resolve the latest player action first. Respect agency, identity, world lore and continuity. Each scene changes something meaningful. Show consequences, relationships and discoveries; do not recap, force a plot or invent player decisions.',
     oldSystem:'You are a master storyteller. Follow instructions precisely.',
     contextValue(value){const raw=String(value??'').trim();if(!/^\d+$/.test(raw)&&!/^\d{1,3}(?:[, ]\d{3})+$/.test(raw))return null;const n=Number(raw.replace(/[, ]/g,''));return Number.isSafeInteger(n)&&n>=1024&&n<=1048576?n:null;},
@@ -37,11 +38,33 @@ const StoryQuality = {
         let parsed=[];try{parsed=legacyParser?.(text)||[];}catch{}
         return this.mapTiles(parsed,targets,known);
     },
+    locationReceipt(history){
+        const h=history||[];
+        for(let i=h.length-1;i>=0;i--){
+            const m=h[i];if(!m||m.isHidden||m.exclusive_to_char_id||!['system_event','system'].includes(m.type))continue;
+            const match=String(m.content||'').match(/^You have moved to (.+)\.$/);
+            if(match&&this.validName(match[1]))return {name:match[1],index:i};
+        }
+        return null;
+    },
+    routeSpeaker(pool,action,afterMove=false){
+        const narrator=pool.find(c=>c.is_narrator||/^narrator$/i.test(c.name||''));
+        // Direct address to a named, active NPC is distinct from a physical action.
+        const t=String(action||'').trim().toLowerCase();
+        if(!afterMove)for(const c of pool){
+            if(c===narrator||!c.name)continue;
+            const name=c.name.toLowerCase(),first=name.split(/\s+/)[0];
+            if(first.length<3)continue;
+            if(['ask ','i ask ','tell ','i tell ','speak to ','talk to ','say to ','i say to '].some(prefix=>[name,first].some(n=>t.startsWith(prefix+n+' ')||t===prefix+n||t.startsWith(prefix+n+','))))return c;
+        }
+        return narrator||null;
+    },
     confirmedLocation(loc,s){
         if(!loc||!this.validName(loc.name))return false;
         // A map is a proposal until the player/narrator actually establishes it.
         // Old generated location names never gain authority merely by auto-building.
         const name=loc.name.trim().toLowerCase();
+        if(this.locationReceipt(s.chat_history)?.name.toLowerCase()===name)return true;
         if(name.length<3)return false;
         const escaped=name.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
         const re=new RegExp('(?:^|[^\\p{L}\\p{N}])'+escaped+'(?:$|[^\\p{L}\\p{N}])','iu');
@@ -57,11 +80,13 @@ const StoryQuality = {
         }).map(l=>({...l,description:this.clip(l.description,280),prompt:this.clip(l.prompt||l.description,280),local_static_entries:[],characters:[],imageUrl:''}));
     },
     mapGrounding(s){
+        const receipt=this.locationReceipt(s.chat_history);
+        if(receipt)return "Confirmed map location: "+receipt.name+".";
         const loc=s.worldMap?.grid?.find(l=>l.coords.x===s.worldMap.currentLocation?.x&&l.coords.y===s.worldMap.currentLocation?.y);
         // Current prose has precedence; do not inject lush speculative visual text.
         return this.confirmedLocation(loc,s)?'Map reference (secondary to recent narrative): '+this.clip(loc.name,120)+'.':'';
     },
-    system(value){return !value||(value===this.oldSystem||value===this.previousSystem)?this.defaultSystem:value;},
+    system(value){return !value||(value===this.oldSystem||value===this.previousSystem||value===this.previous30System)?this.defaultSystem:value;},
     // Preserve authored templates; upgrade old defaults at runtime. Contract rules
     // are intentionally short and generic, not a specific franchise's plot.
     promptRules:{

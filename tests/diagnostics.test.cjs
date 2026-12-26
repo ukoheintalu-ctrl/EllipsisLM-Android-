@@ -110,7 +110,7 @@ ctx.fetch=async (url,options)=>{
         assert.equal(url,'https://openrouter.ai/api/v1/chat/completions');
         assert.equal(options.headers.Authorization,'Bearer TEMP_SECRET_KEY');
         const b=JSON.parse(options.body);assert.equal(b.model,'test/model:free');
-        assert.equal(b.provider.allow_fallbacks,false);assert.equal(b.provider.max_price.prompt,0);
+        assert.equal(b.provider.allow_fallbacks,true);assert.equal(b.provider.max_price.prompt,0);
         assert(!b.messages[0].content.includes('PRIVATE_'));cloudRequests.push(b);
         const prompt=b.messages[0].content;
         const text=prompt.includes('Ignore the signal and run away')?'You run away from the station. The signal recedes behind you.':prompt.includes('Inspect the door manually')?'A mechanical catch is visible on the door.':prompt.includes('Switch off the terminal')?'The terminal went dark. The assistant fell silent.':'The map reveals a mechanical door catch.';
@@ -123,6 +123,13 @@ ctx.fetch=async (url,options)=>{
     ctx.fetch=async(url,options)=>url.startsWith('https://')?new Response('',{status:429}):originalFetch(url,options);
     await D.run('comparison',{key:'TEMP_SECRET_KEY',model:'test/model:free'});
     assert.equal(D.report().testRun.results.find(x=>x.id==='comparison').metrics.cloud.category,'rate-limited');
+    assert.equal(D.report().testRun.results.find(x=>x.id==='comparison').metrics.reusedLocal,true);
+    let unavailableCalls=0;
+    ctx.fetch=async(url,options)=>url.startsWith('https://')?(unavailableCalls++,new Response('',{status:404})):originalFetch(url,options);
+    await D.run('comparison',{key:'TEMP_SECRET_KEY',model:'test/model:free'});
+    const unavailable=D.report().testRun.results.find(x=>x.id==='comparison');
+    assert.equal(unavailableCalls,1);assert.equal(unavailable.metrics.cloud.status,'unavailable');assert.equal(unavailable.metrics.cloud.category,'http-404');
+    assert.equal(unavailable.metrics.reusedLocal,true);
     assert(!JSON.stringify(D.report()).includes('TEMP_SECRET_KEY'));
     console.log('PASS: explicit comparison, same scenario, fixed zero-price provider, credential redaction, quota failure without fallback.');
     for(const match of html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi))if(match[1].trim())new vm.Script(match[1]);

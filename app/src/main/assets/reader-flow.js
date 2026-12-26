@@ -179,6 +179,13 @@ const ReaderFlow = {
         }
         return out;
     },
+    diversifyChoices(choices){
+        // Keep distinct intentions, not four synonyms for looking at something.
+        const group=t=>/^(?:inspect|scan|examine|check|observe|watch|look|focus|study|search|investigate|listen|survey|assess)\b/i.test(t)?'inspect':/^(?:ask|speak|talk|call|question|tell|request)\b/i.test(t)?'speak':/^(?:wait|pause|hold|stay)\b/i.test(t)?'wait':/^(?:leave|retreat|withdraw|back away|step back|move away)\b/i.test(t)?'leave':null;
+        const used=new Set(),out=[];
+        for(const c of choices){const k=group(c.prompt);if(k&&used.has(k))continue;if(k)used.add(k);out.push(c);}
+        return out;
+    },
     parseChoices(raw,truncated=false){
         let text=String(raw||'').trim();
         try{const parsed=JSON.parse(text.replace(/^\s*```(?:json)?\s*/i,'').replace(/\s*```\s*$/g,''));const found=this.normalize(parsed);if(found.length>=2)return found;}catch{}
@@ -309,11 +316,11 @@ const ReaderFlow = {
             if(controller.RUNTIME.activeRequestAbortController)throw Error('Reader busy');
             const result=await APIService.callAI(this.choicePrompt(state,last),false,job.signal,true,{returnMeta:true,max_tokens:192,skipCharacterStops:true,readerAuxiliary:true,timeoutMs:90000,mobileAgent:'choices'});
             if(!valid())return false;
-            let choices=this.parseChoices(typeof result==='string'?result:result?.text,result?.finishReason==='length');
-            if(choices.length<2)throw Error('No usable choices');
+            let choices=this.diversifyChoices(this.parseChoices(typeof result==='string'?result:result?.text,result?.finishReason==='length'));
+            if(!choices.length)throw Error('No usable choices');
             // Keep useful alternatives even when a small model returns fewer than four.
             const partial=choices.length<4;
-            if(partial)choices=this.normalize([...choices,...this.fallbacks()]);
+            if(partial)choices=this.normalize([...this.diversifyChoices([...choices,...this.fallbacks(),{prompt:'Step back and consider a different approach.'},{prompt:'Proceed with the current objective.'}]),...choices]);
             if(this.choiceCache.size>=12)this.choiceCache.delete(this.choiceCache.keys().next().value);
             this.choiceCache.set(key,choices);
             this.choiceState.options=choices;
