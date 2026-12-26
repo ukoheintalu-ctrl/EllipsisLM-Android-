@@ -330,6 +330,13 @@ const StoryMemory = {
         add('system','STORY INSTRUCTIONS (permanent premise; do not replay opening)',c.system_prompt,part(.17));
         if(typeof StoryQuality!=='undefined')add('system','CAUSAL STORY BEAT',StoryQuality.beat(history,meta.player?.id)+(s.swarmMode?' Director: build toward a concrete payoff or complication of an existing thread; no new mystery until an old one advances. Use the existing cast, not invented replacements.':''),Math.min(s.swarmMode?360:190,part(.10)));
         add('cast','PLAYER IDENTITY AND ACTING CHARACTER',playerName+': '+this.clip(meta.player?.description||meta.player?.short_description||'',200)+'\n'+actor+'\n'+(s.evolved_characters?.[char.id]||char.description||''),part(.13));
+        const cast=(s.characters||[]).filter(x=>!x.is_user&&!x.is_narrator&&x.id!==char.id&&x.name);
+        if(cast.length){
+            const recentText=(action+' '+this.sceneTail(priorAI?.content,700)).toLowerCase();
+            const sorted=cast.slice().sort((a,b)=>Number(recentText.includes(b.name.toLowerCase().split(/\s+/)[0]))-Number(recentText.includes(a.name.toLowerCase().split(/\s+/)[0])));
+            const names=sorted.slice(0,5).map(x=>this.clip(x.name,60)+(x.short_description||x.description?': '+this.clip(x.short_description||x.description,100):'')).join('; ');
+            add('cast','ESTABLISHED CAST — keep names and roles unchanged',names,Math.min(460,part(.18)));
+        }
         add('system','DIRECTOR / EVENT', [meta.extra?.directive,c.customInstruction,decisive?'':c.event_master_prompt,meta.extra?.objective,meta.extra?.thoughts].filter(Boolean).join('\n'),part(.08));
         const conditions=narrating?this.confirmedConditions(meta):[];
         if(conditions.length)add('context','CONFIRMED CONDITIONS',conditions.map(x=>x+' remains off until a shown change').join('; '),Math.min(220,part(.12)));
@@ -427,7 +434,7 @@ const StoryMemory = {
         if(retreat&&!this.retreatResolved(prose))return 'retreat action not resolved at the start';
         if(this.readinessRequested(action)&&!this.readinessResolved(prose))return 'readiness action not resolved at the start';
         if(allowed.has('shutdown')&&!/\b(?:shut\s*(?:down|off)|shutdown|power(?:ed|s)?\s*(?:off|down|cut|fail|drop|dies|died|stops)|switch(?:ed|es)?\s*off|turn(?:ed|s)?\s*off|deactivat\w*|blackout|(?:went|goes|turns?|turned|grew|grows|becomes?|became|falls?|fell|is|are)\s+(?:dark|black|silent|quiet|still|offline|inactive|unresponsive)|(?:screen|lights?|display|terminal|assistant|systems?)\w*[^.!?\n]{0,40}(?:dark|black|silent|quiet|offline|fade|flicker(?:s|ed)? out|extinguish|stop|cease|die)|(?:silenc|disconnect|cutting|cut off|refus|prevent|block|fail|deni|denied|unable|cannot|override)\w*)\b/i.test(lead))return 'shutdown action not resolved at the start';
-        if(/^\s*(?:i\s+)?(?:open|unlock)\s+(?:the|a|an|my|your)\s+[^.!?]+[.!?]?$/i.test(action)&&! /\b(?:opened|opens|open|unlocked|unlocks|clicks? (?:free|open)|gave way|gives way|lid (?:lifts|rose|rises)|inside|contents|locked|jammed|blocked|stuck|sealed|cannot|unable|refus\w*|requires? (?:a|the) key)\b/i.test(prose))return 'opening action not resolved';
+        if(/^\s*(?:i\s+)?(?:open|unlock)\s+(?:the|a|an|my|your)\s+[^.!?]+[.!?]?$/i.test(action)&&! /\b(?:opened|opens|open|unlocked|unlocks|clicks? (?:free|open)|gave way|gives way|swings? (?:inward|outward|aside|wide)|swung (?:inward|outward|aside|wide)|slides? (?:aside|back)|slid (?:aside|back)|lid (?:lifts|rose|rises)|reveals?|revealing|inside|contents|locked|jammed|blocked|stuck|sealed|cannot|unable|refus\w*|requires? (?:a|the) key)\b/i.test(prose))return 'opening action not resolved';
         if(allowed.has('reset')&&!/\b(?:reset|reboot|restart|recalibrat\w*|refus\w*|block\w*|failed?|cannot|unable|boot\w*|reinitializ\w*|restore\w*|refresh\w*)\b/i.test(lead))return 'reset action not resolved at the start';
         return '';
     },
