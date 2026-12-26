@@ -94,6 +94,7 @@ python3 ../../../../scripts/fullscreen-optimize.py index.html
 python3 ../../../../scripts/story-quality-optimize.py index.html
 python3 ../../../../scripts/story-state-optimize.py index.html
 python3 ../../../../scripts/mobile-3b-optimize.py index.html
+python3 ../../../../scripts/local-profiles-optimize.py index.html
 
 # Exercise all regression suites against the fully assembled app.
 node ../../../../tests/mobile-edition.test.cjs index.html
@@ -115,3 +116,4 @@ node ../../../../tests/fullscreen-performance.test.cjs index.html
 node ../../../../tests/story-quality.test.cjs index.html
 node ../../../../tests/free-policy.test.cjs index.html
 node ../../../../tests/mobile-3b.test.cjs index.html
+node ../../../../tests/local-model-launcher.test.cjs index.html

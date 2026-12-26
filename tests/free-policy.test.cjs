@@ -1,12 +1,12 @@
 const fs=require('fs'),vm=require('vm'),assert=require('assert/strict'),path=require('path');
 const files=path.resolve(__dirname,'../app/src/main/assets');
-const events=[], requests=[]; let modelId="koboldcpp/qwen2.5-3b-instruct-q4_k_m";
+const events=[], requests=[]; let modelId="koboldcpp/qwen2.5-3b-instruct-q4_k_m", multi=false;
 const native={postMessage(value){ const m=JSON.parse(value); events.push(m); if(m.action==='kobold') {
   if(m.path==='/api/v1/config/max_context_length'){setImmediate(()=>this.onmessage({data:JSON.stringify({id:m.id,ok:false,detail:'Rejected metadata'})}));return;}
   if(m.path==='/v1/chat/completions')return;
   setImmediate(()=>{
     this.onmessage({data:JSON.stringify({event:'koboldHeaders',id:m.id,status:200,contentType:'application/json'})});
-    this.onmessage({data:JSON.stringify({event:'koboldChunk',id:m.id,data:Buffer.from(JSON.stringify(m.path==='/v1/models'?{ok:true,data:[{id:modelId}]}:{ok:true})).toString('base64')})});
+    this.onmessage({data:JSON.stringify({event:'koboldChunk',id:m.id,data:Buffer.from(JSON.stringify(m.path==='/v1/models'?{ok:true,data:multi?[{id:modelId},{id:'unknown'}]:[{id:modelId}]}:{ok:true})).toString('base64')})});
     this.onmessage({data:JSON.stringify({event:'koboldEnd',id:m.id})});
   });
 }else if(m.action==='koboldAbort'){setImmediate(()=>this.onmessage({data:JSON.stringify({id:m.id,ok:true,detail:''})}));}}};
@@ -44,16 +44,21 @@ vm.runInContext(fs.readFileSync(path.join(files,'android-free.js'),'utf8'),conte
  await assert.rejects(win.fetch('http://127.0.0.1:5001/api/v1/config/max_context_length'),/Rejected metadata/);
  await assert.rejects(win.fetch('http://127.0.0.1:5001/api/extra/true_max_context_length',{method:'POST'}),/local KoboldCPP/);
  const endpoint='http://127.0.0.1:5001/v1/chat/completions',body=JSON.stringify({model:'koboldcpp/gemma-3-1b-it-Q4_K_M',messages:[{role:'user',content:'Fixture'}]});
- for(const id of ['koboldcpp/gemma-3-1b-it-Q4_K_M','koboldcpp/unknown','koboldcpp/qwen2.5-3b-instruct-q4_k_m-1b']){
+ for(const id of ['koboldcpp/gemma-3-1b-it-Q4_K_M','koboldcpp/unknown','koboldcpp/qwen2.5-3b-instruct-q4_k_m-1b','koboldcpp/qwen3-4b-instruct-2507-q4_k_m-1b','koboldcpp/l3-8b-stheno-v3.2-q4_k_m-modified']){
    modelId=id;const before=events.filter(e=>e.path==='/v1/chat/completions').length;
    await assert.rejects(win.fetch(endpoint,{method:'POST',body}),e=>e.name==='LocalModelRequired');
    assert.equal(events.filter(e=>e.path==='/v1/chat/completions').length,before);
  }
- modelId='koboldcpp/qwen2.5-3b-instruct-q4_k_m';
- const ctrl=new AbortController();const pending=win.fetch(endpoint,{method:'POST',body,signal:ctrl.signal});
- for(let i=0;i<100&&!events.some(e=>e.path==='/v1/chat/completions');i++)await new Promise(r=>setTimeout(r,5));
- assert.equal(JSON.parse(events.find(e=>e.path==='/v1/chat/completions').body).model,modelId);
- ctrl.abort();await assert.rejects(pending,e=>e.name==='AbortError');assert(events.some(e=>e.action==='koboldAbort'));
+ const profiles=[['fast','koboldcpp/qwen2.5-3b-instruct-q4_k_m'],['balanced','koboldcpp/Qwen3-4B-Instruct-2507-Q4_K_M.gguf'],['storytelling','koboldcpp/L3-8B-Stheno-v3.2-Q4_K_M']];
+ for(const [key,id] of profiles){
+   modelId=id;assert.equal(win.AndroidFree.localModelProfile(id).key,key);assert.equal(await win.AndroidFree.verifyLocalModel(),id);
+   let count=events.filter(e=>e.path==='/v1/chat/completions').length;
+   const ctrl=new AbortController(),pending=win.fetch(endpoint,{method:'POST',body,signal:ctrl.signal});
+   for(let i=0;i<100&&events.filter(e=>e.path==='/v1/chat/completions').length===count;i++)await new Promise(r=>setTimeout(r,5));
+   assert.equal(JSON.parse(events.filter(e=>e.path==='/v1/chat/completions').at(-1).body).model,id);
+   ctrl.abort();await assert.rejects(pending,e=>e.name==='AbortError');assert(events.some(e=>e.action==='koboldAbort'));
+ }
+ multi=true;await assert.rejects(win.fetch(endpoint,{method:'POST',body}),e=>e.name==='LocalModelRequired');multi=false;
  // A changed server after a successful 3B probe is not cached or trusted.
  modelId='koboldcpp/gemma-3-1b-it-Q4_K_M';await assert.rejects(win.fetch(endpoint,{method:'POST',body}),e=>e.name==='LocalModelRequired');
 

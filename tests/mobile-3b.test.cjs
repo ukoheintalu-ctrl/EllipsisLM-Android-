@@ -25,7 +25,7 @@ const m=M.meta({charToAct:n,system_prompt:'Continue the adventure.'},s,s.chat_hi
  assert.equal(M.validPrefix(intro+' Some incomplete tail',m),'');
  assert(!M.recoveryPrompt(m,512).text.includes('2–4 short complete sentences'));
  assert(M.recoveryPrompt(m,512).text.includes('Write 3–6 complete sentences'));
- assert(html.includes('Qwen2.5 3B Instruct Q4_K_M model (about 2.1 GB)'));
+ assert(html.includes('Fast · Qwen2.5 3B Instruct (2.1 GB)'));
  const installer=fs.readFileSync(path.join(dir,'kobold-install.sh'),'utf8');
  assert(installer.includes('qwen2.5-3b-instruct-q4_k_m.gguf'));
  assert(installer.includes('626b4a6678b86442240e33df819e00132d3ba7dddfe1cdc4fbb18e0a9615c62d'));

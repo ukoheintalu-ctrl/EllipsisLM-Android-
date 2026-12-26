@@ -21,7 +21,7 @@ vm.runInContext("UTILITY.parseAdjacentLocationsXml=()=>[{coords:{x:4,y:4},name:'
 vm.runInContext(source+'\nthis.D=Diagnostics;this.M=MobileAgents;this.S=StoryMemory;',ctx);
 const D=ctx.D,M=ctx.M,S=ctx.S;
 const actionResponse=JSON.stringify(['Open the door.','Inspect the platform.','Call the station guard.','Pocket the key.']);
-let requests=[],arcTurn=0,fastTurn=0;
+let requests=[],arcTurn=0,fastTurn=0,modelId='koboldcpp/qwen2.5-3b-instruct-q4_k_m',allocated=4096,swapAfter=0,benchmarkPrompts=[];
 const arc=['A harbor keeper arrives carrying a lantern and points at a marked route over the dunes. He explains that the road is flooded, but the lamp remains safe on a stone ledge. A bell rings in the distance as the tide turns.',
 'Rain eases and a distant ferry comes into view near the harbor. Its captain offers a crossing to travelers carrying messages, explaining the fare and the time of departure. The crew prepares a safe landing while the onshore workers gather their supplies.',
 'The lighthouse keeper meets the courier beside the causeway. She recognizes the wax seal on the blue case and explains that its sender promised to return. Her assistant sets a chair beside the door and asks for a moment to inspect the weather log.',
@@ -37,18 +37,30 @@ const arc=['A harbor keeper arrives carrying a lantern and points at a marked ro
 ctx.fetch=async (url,options)=>{
     requests.push({url,method:options.method||'GET'});
     assert(url.startsWith('http://127.0.0.1:5001/'));
-    if(url.endsWith('/api/extra/true_max_context_length'))return Response.json({value:4096});
-    if(url.endsWith('/v1/models'))return Response.json({data:[{id:'koboldcpp/qwen2.5-3b-instruct-q4_k_m'}]});
+    if(url.endsWith('/api/extra/true_max_context_length'))return Response.json({value:allocated});
+    if(url.endsWith('/v1/models'))return Response.json({data:[{id:modelId}]});
     if(url.endsWith('/api/extra/tokencount'))return Response.json({value:20});
     const body=JSON.parse(options.body);assert(!body.messages[0].content.includes('PRIVATE_'));assert(body.max_tokens<=2048);
     const prompt=body.messages[0].content;
+    if(swapAfter>0&&--swapAfter===0)modelId='koboldcpp/L3-8B-Stheno-v3.2-Q4_K_M';
+    if(prompt.includes('Review only the supplied synthetic interactive story'))return Response.json({choices:[{message:{content:'A: 1 B: 1 C: 1 D: 1'},finish_reason:'stop'}]});
+    const ferry=[
+      ['Ask Mira exactly','Mira points to the north pier. “The missing red parcel is at the freight shed there,” she says. “Follow the paved quay past the ticket booth. Joren can identify it for you.” She returns the map to the counter and waits for your response.'],
+      ['Inspect the stamped','The ferry pass has a blue seal pressed into its lower corner. The stamp identifies the north pier freight office. A printed date confirms it is valid until sunset. You inspect its surface without removing it; the document remains on the counter.'],
+      ['Leave the ferry office','You leave the office and follow the paved quay to the north pier. Along the way, the ferry bell rings across the harbor. You arrive at the freight shed, where Joren is sorting parcels beside a wooden bench. He pauses to acknowledge you.'],
+      ['Ask the dockhand','Joren points to a red parcel beside the freight ledger. “That is the one you described,” he says. The label matches the missing shipment, and its wax seal is intact. He offers to check its receipt against the delivery record before handing it over.']
+    ];
+    const matched=ferry.find(([action])=>prompt.includes('LATEST PLAYER ACTION (resolve this now):\n'+action)||prompt.includes('Latest player action: '+action));
+    if(matched){benchmarkPrompts.push({prompt,max:body.max_tokens,temperature:body.temperature});return Response.json({choices:[{message:{content:matched[1]},finish_reason:'stop'}]});}
     const value=prompt.includes('CHOSEN ACTION:')?arc[fastTurn++%arc.length]+'\nNEXT: Ask about the current goal. | Ask what changed.':prompt.includes('Evaluate this original serial excerpt')?'ACTION: 1; CHANGE: 1; CONTINUITY: 1; PACING: 1. SUMMARY: The courier follows the coastal road.':prompt.startsWith('Cartographer.')?'NAME: Open Sea\nDESCRIPTION: Clear offshore water.\nVISUAL: Open sea.':prompt.includes('Courier')&&prompt.includes('Four actions:')?JSON.stringify(['Wait for more information.','Ask the keeper about the delivery.','Observe the harbor from the road.','Speak to the nearest volunteer.']):prompt.includes('Courier')&&prompt.includes('LATEST PLAYER ACTION')?arc[arcTurn++%arc.length]:/(?:Latest player action: |LATEST PLAYER ACTION \(resolve this now\):\n)Scan/.test(prompt)?'The map reveals a mechanical door catch. A dotted line leads from the station to the narrow service corridor. The diagram identifies the room beside the door as the maintenance office. Its legend marks a brass handle that can be used without electronics.':/(?:Latest player action: |LATEST PLAYER ACTION \(resolve this now\):\n)Switch off/.test(prompt)?'The terminal went dark. The assistant fell silent. Both power indicators now show zero. The mechanical door catch remains available without electricity. A small printed notice beside the switch describes the manual release procedure, so the route through the station is still accessible.':/(?:Latest player action: |LATEST PLAYER ACTION \(resolve this now\):\n)Inspect/.test(prompt)?'A mechanical catch is visible on the door. Its metal lever connects to a spring rather than the electrical system. A printed instruction on the handle explains how to release the catch. The passage remains clear, with the old terminal still dark.':prompt.includes('Ignore the signal and run away from the station.')?'You run away from the station. The signal recedes behind you. The road curves toward a bridge, leaving the station out of sight. A sign marks the route to a small village. No barrier obstructs the road ahead.':prompt.includes('HEALTH:')?'Health: 10\nInventory: brass key\nQuest: find exit.':prompt.includes('PERSONA:')?'Fact: Mira gave a lantern.\nPersona: calm.':prompt.includes('MESSAGE:')?'Scene: Mira asks traveler to wait.\nMessage: Please wait.':prompt.includes('north door')?'The red key opens the north door.':body.max_tokens===96?actionResponse:'The traveler checks the brass key. The station clock chimes. A door swings open.';
     // Split both the UTF-8 payload and SSE framing across chunks.
     const wire='data: '+JSON.stringify({choices:[{delta:{content:value.slice(0,20)}}]})+'\n\ndata: '+JSON.stringify({choices:[{delta:{content:value.slice(20)},finish_reason:'stop'}],usage:{completion_tokens:25}})+'\n\ndata: [DONE]\n\n';
     const bytes=new TextEncoder().encode(wire);
     return new Response(new ReadableStream({start(c){for(let i=0;i<bytes.length;i+=7)c.enqueue(bytes.slice(i,i+7));c.close();}}),{headers:{'content-type':'text/event-stream'}});
 };
-ctx.AndroidFree={verifyLocalModel:async signal=>{const r=await ctx.fetch('http://127.0.0.1:5001/v1/models',{signal});return (await r.json()).data[0].id;}};
+const guardSource=fs.readFileSync(path.join(dir,'android-free.js'),'utf8'),registry=guardSource.slice(guardSource.indexOf('    const localProfiles='),guardSource.indexOf('    async function checkLocalProfile'));
+vm.runInContext(registry+'\nthis.localProfiles=localProfiles;this.localModelProfile=localModelProfile;',ctx);
+ctx.AndroidFree={localProfiles:ctx.localProfiles,localModelProfile:ctx.localModelProfile,verifyLocalModel:async signal=>{const r=await ctx.fetch('http://127.0.0.1:5001/v1/models',{signal});return (await r.json()).data[0].id;}};
 (async()=>{
     assert.equal(D.checkAgents().metrics.generationCombinations,3840);assert.equal(D.checkContext().status,'warn');fixture.koboldcpp_context_size=53248;assert.equal(D.checkContext().status,'warn');assert.equal(D.checkContext().metrics.appContextCeiling,16384);fixture.koboldcpp_context_size=4096;
     assert.equal(D.checkText().status,'pass');assert.equal(D.checkChoices().status,'pass');assert.equal(D.checkProgression().status,'pass');
@@ -133,6 +145,30 @@ ctx.AndroidFree={verifyLocalModel:async signal=>{const r=await ctx.fetch('http:/
     assert.equal(unavailable.metrics.reusedLocal,true);
     assert(!JSON.stringify(D.report()).includes('TEMP_SECRET_KEY'));
     console.log('PASS: explicit comparison, same scenario, fixed zero-price provider, credential redaction, quota failure without fallback.');
+    ctx.fetch=originalFetch;
+    const profiles=[['fast','koboldcpp/qwen2.5-3b-instruct-q4_k_m'],['balanced','koboldcpp/Qwen3-4B-Instruct-2507-Q4_K_M.gguf'],['storytelling','koboldcpp/L3-8B-Stheno-v3.2-Q4_K_M']];
+    let first=null;
+    for(const [key,id] of profiles){
+        modelId=id;benchmarkPrompts=[];await D.run('localBenchmark');
+        let report=D.report(),r=report.testRun.results.find(x=>x.id==='localBenchmark');
+        assert.equal(r.metrics.model,ctx.localModelProfile(id).id,JSON.stringify(r));assert.equal(r.metrics.profile,key);assert.equal(r.metrics.passed,8,JSON.stringify(r.metrics));
+        assert.equal(r.metrics.qualitySelfReview.scored,true);
+        assert.equal(benchmarkPrompts.length,4);assert(benchmarkPrompts.every(x=>x.max===192&&x.temperature===.15));
+        if(first)assert.equal(JSON.stringify(benchmarkPrompts),first);else first=JSON.stringify(benchmarkPrompts);
+        assert(!JSON.stringify(report).includes('Mira points to the north pier'));
+        assert.equal(JSON.stringify(fixture),frozen);
+    }
+    assert.equal(D.report().localModelComparison.records.length,3);
+    const saved=storage.get('ellipsislm-local-model-bench-v1');
+    assert(saved.includes('Mira points to the north pier'));
+    // Restore independently of the most recent generic diagnostics report.
+    vm.runInContext(source.replace('const Diagnostics =','const RestoredDiagnostics =')+'\nthis.D2=RestoredDiagnostics;',ctx);
+    assert.equal(ctx.D2.report().localModelComparison.records.length,3);
+    allocated=8192;await D.run('localBenchmark');assert.equal(D.report().testRun.results.find(x=>x.id==='localBenchmark').status,'fail');assert.equal(storage.get('ellipsislm-local-model-bench-v1'),saved);
+    allocated=4096;modelId=profiles[1][1];swapAfter=1;
+    await D.run('localBenchmark');assert.equal(D.report().testRun.results.find(x=>x.id==='localBenchmark').status,'fail');assert.equal(storage.get('ellipsislm-local-model-bench-v1'),saved);
+    assert.equal(M.snapshot().diagnosticLock,false);
+    console.log('PASS: all three profiles, fixed identical eight-turn comparison, speed and self-review metrics, storage across restarts, private story excluded, context mismatch and mid-run model switch rejected.');
     for(const match of html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi))if(match[1].trim())new vm.Script(match[1]);
     console.log('PASS: actual packaged inline JavaScript syntax and both diagnostics entry points.');
 })().catch(e=>{console.error(e);process.exitCode=1;});

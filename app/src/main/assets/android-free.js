@@ -77,17 +77,34 @@
     // Fail closed on the server's actual advertised model, not the saved model
     // setting or a user-supplied request alias. Recheck every generation so a
     // Termux restart into the old model cannot reuse a stale approval.
-    const REQUIRED_LOCAL_MODEL='qwen2.5-3b-instruct-q4_k_m';
-    function isRequiredLocalModel(id){
-        if(typeof id!=='string')return false;
-        return id.trim().toLowerCase().replace(/^koboldcpp\//,'').replace(/\.gguf$/,'')===REQUIRED_LOCAL_MODEL;
+    const localProfiles=Object.freeze({
+        fast:Object.freeze({key:'fast',label:'Fast',name:'Qwen2.5 3B Instruct',id:'qwen2.5-3b-instruct-q4_k_m',size:'2.1 GB'}),
+        balanced:Object.freeze({key:'balanced',label:'Balanced',name:'Qwen3 4B Instruct 2507',id:'qwen3-4b-instruct-2507-q4_k_m',size:'2.5 GB'}),
+        storytelling:Object.freeze({key:'storytelling',label:'Storytelling',name:'Stheno 8B v3.2',id:'l3-8b-stheno-v3.2-q4_k_m',size:'4.92 GB'})
+    });
+    function localModelProfile(id){
+        if(typeof id!=='string')return null;
+        const name=id.trim().toLowerCase().replace(/^koboldcpp\//,'').replace(/\.gguf$/,'');
+        return Object.values(localProfiles).find(p=>p.id===name)||null;
+    }
+    const isRequiredLocalModel=id=>!!localModelProfile(id);
+    async function checkLocalProfile(button){
+        const panel=button.closest('[data-local-model-panel]'),output=panel?.querySelector('[data-local-model-status]');
+        if(!output)return;button.disabled=true;output.textContent='Checking Termux…';
+        try{const id=await verifyLocalModel();const active=localModelProfile(id);output.textContent='Running: '+active.label+' — '+active.name+'.';}
+        catch(e){output.textContent=e.message;}finally{button.disabled=false;}
+    }
+    function localProfileCommand(button,install){
+        const key=button.closest('[data-local-model-panel]')?.querySelector('select')?.value;
+        if(!Object.prototype.hasOwnProperty.call(localProfiles,key))return;
+        return copy(install?'bash ~/storage/downloads/kobold-install-profiles.sh '+key:'bash ~/start-ellipsislm-kobold.sh '+key);
     }
     async function verifyLocalModel(signal){
         if(signal?.aborted)throw new DOMException('Aborted','AbortError');
         const ctrl=new AbortController(),cancel=()=>ctrl.abort();
         signal?.addEventListener('abort',cancel,{once:true});
         const timer=setTimeout(cancel,5000);
-        const error=()=>Object.assign(new Error('EllipsisLM requires Qwen2.5 3B Instruct Q4_K_M. Stop the old model, run the new 3B setup script, and retry.'),{name:'LocalModelRequired',diagnosticCode:'local-model-required'});
+        const error=()=>Object.assign(new Error('EllipsisLM requires a supported local model: Qwen2.5 3B, Qwen3 4B Instruct 2507, or Stheno 8B v3.2 (Q4_K_M). Stop the old server and use the new model setup script.'),{name:'LocalModelRequired',diagnosticCode:'local-model-required'});
         try{
             const res=await localFetch(new URL('http://127.0.0.1:5001/v1/models'),'GET',null,ctrl.signal);
             if(!res.ok)throw error();
@@ -209,7 +226,7 @@
         const a=document.createElement('a');
         const response=await originalFetch('./kobold-install.sh');
         const blob=new Blob([await response.text()],{type:'text/plain'});
-        a.href=URL.createObjectURL(blob); a.download='kobold-install.sh';
+        a.href=URL.createObjectURL(blob); a.download='kobold-install-profiles.sh';
         if(native) await saveAnchor(a); else a.click();
         URL.revokeObjectURL(a.href);
     }
@@ -242,6 +259,6 @@
         walk(result);return result;
     }
     window.EllipsisFreeModels=Object.freeze({models:allowed,assertAllowed,connect,freeCatalog});
-    window.AndroidFree=Object.freeze({call,copy,external,speak,stopSpeech,makeAmbient,sanitizeBackup,validBody,downloadInstaller,verifyLocalModel,isRequiredLocalModel});
+    window.AndroidFree=Object.freeze({call,copy,external,speak,stopSpeech,makeAmbient,sanitizeBackup,validBody,downloadInstaller,verifyLocalModel,isRequiredLocalModel,localProfiles,localModelProfile,checkLocalProfile,localProfileCommand});
     window.EllipsisInstall=Object.freeze({install:()=>alert('EllipsisLM is already installed as an Android app.')});
 })();

@@ -24,20 +24,20 @@ Alternatively, on a machine with Android SDK and Gradle 8.9, run `bash scripts/v
 
 Install Termux from its F-Droid listing: https://f-droid.org/en/packages/com.termux/
 
-The included `termux/install-kobold.sh` follows the upstream Android build instructions. Save the script as `kobold-install.sh` in your phone Downloads. In Termux, run:
+The included `termux/install-kobold.sh` follows the upstream Android build instructions. Save the script as `kobold-install-profiles.sh` in your phone Downloads. In Termux, run:
 
 ```bash
 termux-setup-storage
-bash ~/storage/downloads/kobold-install.sh
+bash ~/storage/downloads/kobold-install-profiles.sh
 ```
 
-Approve Termux's storage prompt, review the script, and confirm the install. Starting with Android 3.2, this reuses an existing working KoboldCPP installation or builds it if missing, downloads the official Qwen2.5-3B-Instruct Q4_K_M GGUF (approximately 2.1 GB), and verifies its pinned SHA-256 checksum. Use Wi-Fi, leave at least 5 GB free, and keep Termux open. Stop the old server with Ctrl+C before upgrading. Existing model files and saved stories are not deleted. No payment or cloud account is used. It creates a restart launcher:
+Approve Termux's storage prompt, review the script, and confirm the install. Android 3.3 reuses a working KoboldCPP installation or builds it if missing. Choose Fast (Qwen2.5 3B Instruct, 2.1 GB), Balanced (Qwen3 4B Instruct 2507, 2.5 GB), or Storytelling (Stheno 8B v3.2, 4.92 GB, noncommercial license). The script downloads only your selected Q4_K_M GGUF and verifies its pinned SHA-256 checksum. Use Wi-Fi, allow sufficient storage (at least 7 GB free for Stheno), and keep Termux open. Stop the old server with Ctrl+C before upgrading. Existing model files and saved stories are not deleted. No payment or cloud account is used. It creates a restart launcher:
 
 ```bash
 bash ~/start-ellipsislm-kobold.sh
 ```
 
-After the local server reports it is running, choose **Local KoboldCPP** in EllipsisLM's Model settings and test the connection. Android 3.2 requires the specific Qwen2.5-3B-Instruct Q4_K_M server-reported identity; 1B, unknown, and other model identities are refused. The installer starts with 4096 context tokens and four CPU threads. OpenRouter remains separately selectable, free-only. The app translates localhost requests to a native HTTP connection at **127.0.0.1:5001**. The server is loopback-only, redirects are disallowed, and the Android app still prohibits cleartext traffic to other hosts. The native connection streams response chunks to the bundled app. Android may pause or stop Termux during prolonged background operation; reopen Termux and relaunch the server if needed. Press Ctrl+C in Termux to stop the server. Keep context size small initially. Larger models may run poorly or fail on low-RAM phones.
+After the local server reports it is running, choose **Local KoboldCPP** in EllipsisLM's Model settings and test the connection. Android 3.3 allows only the three named Q4_K_M server-reported identities; 1B and unknown models are refused. The launcher starts with 4096 context tokens and four CPU threads. It remembers the last selected installed profile. Switch by stopping the running server (Ctrl+C), then using `bash ~/start-ellipsislm-kobold.sh fast`, `balanced`, or `storytelling` (install the chosen profile first). The app cannot start or stop Termux directly. OpenRouter remains separately selectable, free-only. The app translates localhost requests to a native HTTP connection at **127.0.0.1:5001**. The server is loopback-only, redirects are disallowed, and the Android app still prohibits cleartext traffic to other hosts. The native connection streams response chunks to the bundled app. Android may pause or stop Termux during prolonged background operation; reopen Termux and relaunch the server if needed. Press Ctrl+C in Termux to stop the server. Keep context size small initially. Larger models may run poorly or fail on low-RAM phones.
 
 Official docs: https://github.com/LostRuins/koboldcpp#compiling-on-android-termux-installation
 
@@ -54,7 +54,7 @@ You may enable Vision Bridge with OpenRouter's Free Models Router for text-only 
 - Images: Pollinations Classic SANA, 45-second per-IP limit, up to 768×768, wordmark, text-to-image only. Internet required, no account, no paid fallback. The free service was previously tested in the web preview; native APK network calls have not been tested.
 - Voice: Android offline TTS voice, not customized Gemini speech; select/download an offline voice in your phone's system settings if missing.
 - Music: original locally generated ambient pads, not equivalent to Lyria AI music generation. Paid music providers are disabled.
-- Vision: free OpenRouter router online. The required local Qwen2.5-3B-Instruct Q4_K_M model is text-only. Local image creation, reference-image editing, ComfyUI, LM Studio, automated native GPU installs, and Electron-only functions are not provided as working Android features.
+- Vision: free OpenRouter router online. The three supported local model profiles are text-only in this app. Local image creation, reference-image editing, ComfyUI, LM Studio, automated native GPU installs, and Electron-only functions are not provided as working Android features.
 - Files: Android's system picker is used. Single export size limit is 128 MB; imported material is subject to device memory. Full backup omits configured API secret fields. Export a backup before uninstalling.
 - No payment details or secrets are packaged. Provider quotas are subject to change. Remote asset discovery and cloud generation require internet; local inference and basic bundled UI do not after the provider and assets are installed. Accessing external images or using cloud AI may transmit story information to those services.
 - Upstream source code is Apache-2.0 licensed. See LICENSE and NOTICE. Two embedded third-party Firebase key literals were removed before public publication; related third-party discovery integrations may not work.
@@ -223,3 +223,10 @@ and live local/cloud literary quality require the on-device tests.
 - The previous 1B local setup is no longer accepted. Use the bundled setup script to migrate without reinstalling Termux or deleting stories. The model weights are downloaded separately from the APK. The application validates the single advertised model identity for each local inference request; checksum verification is performed by the installer, not by the HTTP service.
 - The local story path no longer imposes character-name stops or trims a complete generated turn to an arbitrary length. A retry retains the selected output budget and scene context; very short, unresolved or incomplete drafts are sent to editable review rather than silently replacing valid prose. A completed prefix must retain most of the draft and pass validation.
 - These are application-level safeguards, not proof that the model will produce high-quality prose. Actual phone speed, model adherence, and sustained thermal behavior require on-device testing.
+
+## Android 3.3: three selectable local models
+
+- Settings → Local KoboldCPP has a model profile command picker and verified running-model check. These model names are separate from the phone performance profiles. All three are local, free inference; the former 1B and unrecognized models are blocked. Stheno's CC-BY-NC-4.0 license permits noncommercial use.
+- The setup script accepts an optional `fast`, `balanced` or `storytelling` argument, or prompts when no argument is supplied. Download each model separately; SHA-256 is checked during installation. A successful old 3.2 download can be reused after verification. No existing model or story is deleted. The app checks server-advertised model identity, not weight contents.
+- Diagnostics → Compare local models → Test running local model runs two fixed synthetic four-turn scenarios with temperature 0.15, 4096 verified server context and a 192-token story budget per attempt. It records action compliance, fixture resets, first-attempt success, retries, salvage, rejection categories, accepted words and timed generation. The second fixture checks direct answers, fixed facts and arrival. Each model sees its own generated history, and any reset is explicitly reported. A self-review is advisory only; read the locally saved synthetic excerpts to compare actual prose. The latest completed result for each profile persists across restarts; reports export aggregate metrics only. A model change or wrong context does not overwrite previous results.
+- On-device generation and sustained performance have not been verified by the automated build. An older KoboldCPP build may need updating for Qwen3. The 8B model has higher RAM requirements and may be slower.
