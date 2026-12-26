@@ -45,7 +45,7 @@ const make=(mask=255)=>({apiProvider:'koboldcpp',narrativeId:'test',responseLeng
     assert(requests[0].text.includes(G.lengthRule(s)));assert(requests[0].text.includes(G.styleRule(s)));
     assert(requests[0].text.includes('CUSTOM SYSTEM Mira'));
     assert.equal(requests[0].o.max_tokens,R.storyBudget(s));
-    assert(result.text.length<=sample.length);if(length==='short')assert.equal(result.text,'The lamp flickered. Mira opened the gate.');
+    assert.equal(result.text,sample,'Returned local prose is preserved; length is controlled by prompt and token budget before generation.');
     const formatted=style==='prose'?T.toProse(result.text):style==='roleplay'?T.toRoleplay(result.text):result.text;
     assert(formatted.trim());total++;
   }

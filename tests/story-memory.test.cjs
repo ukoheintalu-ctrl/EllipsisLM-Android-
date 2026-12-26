@@ -64,11 +64,12 @@ console.log('PASS: all inline JavaScript parses.');
     }};
     ctx.StateManager={getState:()=>state};
     ctx.DBService={getAllStories:async()=>[],saveStory:async()=>true,deleteStory:async()=>true,saveNarrative:async()=>true,deleteNarrative:async()=>true,clearStore:async()=>true};
-    ctx.ReaderFlow={storyBudget:()=>512,guidance:p=>p,completeTurn:async function(prompt,s){
+    const rf=vm.runInContext(fs.readFileSync(path.join(dir,'reader-flow.js'),'utf8').replace('const ReaderFlow =','var ReaderFlow =')+'\nReaderFlow',ctx);
+    ctx.ReaderFlow={...rf,storyBudget:()=>512,guidance:p=>p,completeTurn:async function(prompt,s){
         const sent=this.guidance(prompt,s,512).text;
         assert(sent.includes('Emit one low-power pulse now.'));
         calls++;
-        return {text:calls===1?old:'The scanner responds with three short pulses. A concealed hatch opens, exposing an active display.'};
+        return {text:calls===1?old:'The scanner responds with three short pulses. A concealed hatch opens, exposing an active display. The screen identifies the response as a low-energy handshake and names the nearby research platform. A steady green indicator confirms the link, while an amber indicator marks the unopened access panel. The system waits for a new instruction.'};
     },choicePrompt:()=> 'Four options based on latest scene:'};
     ctx.fetch=async()=>({ok:true,json:async()=>({value:1400})});
     M.install();

@@ -9,10 +9,10 @@ assert.equal(req.url,'/v1/chat/completions');chatCalls++;seen.push(p);const text
 assert(text.includes(action));
 assert(!text.includes('PRIVATE SECRET'));
 if(phase==='retreat-wrong'){phase='retreat-good';assert(text.includes('The decision is to LEAVE, not investigate'));return sse(res,'The signal intensifies. You’ve just initiated another scan of the cavern. Your sensors register a shimmering glow.');}
-if(phase==='retreat-good'){assert(text.includes('Avoid this problem:'));assert(text.includes('actual departure'));return sse(res,'You run away from the cavern. Its light recedes behind you. The tunnel opens onto a clear road.');}
+if(phase==='retreat-good'){assert(text.includes('Avoid this problem:'));assert(text.includes('actual departure'));return sse(res,'You run away from the cavern. Its light recedes behind you. The tunnel opens onto a clear road, where a sign points toward the nearest village. The opening is now well behind you, beyond a bend in the road. Traffic on the road continues normally.');}
 if(phase==='retreat-refused')return sse(res,'The signal stirs. The glow expands inside the cave. You focus on the blinking display.');
 if(phase==='repeat') {phase='new';return sse(res,old)}
-if(phase==='new'){assert(text.includes('Avoid this problem:'));assert(text.length<2000);return sse(res,'The brass key turns. The iron gate swings inward, revealing a staircase.');}
+if(phase==='new'){assert(text.includes('Avoid this problem:'));assert(text.length<2000);return sse(res,'The brass key turns. The iron gate swings inward, revealing a staircase. Mira steps aside and points at a wooden sign fixed to the stone landing. "The archive is downstairs," she says. "The last keeper marked the shelves with red ribbons. We should look for those if we need the old route." She places a lantern on the counter beside the gate, illuminating the first steps and a narrow railing.');}
 if(phase==='bad')return sse(res,old);sse(res,'The gate opens and a staircase is visible.');
 }catch(e){res.writeHead(500);res.end(String(e))}})});
 function method(name){const i=html.indexOf('            '+name),j=html.indexOf('\n            },',i)+14;assert(i>=0&&j>i);return html.slice(i,j);}
@@ -24,7 +24,7 @@ function method(name){const i=html.indexOf('            '+name),j=html.indexOf('
  const comp={charToAct:actor,system_prompt:'Continue the adventure.',characters:'Player and Mira.',stats_context:'Health 100',event_master_prompt:'A clock stops.',location_context:'Gate'};
  const meta=ctx.SM.meta(comp,state,state.chat_history),prompt=ctx.SM.attach({text:'',images:[]},meta);
  const result=await ctx.R.completeTurn(prompt,state,new AbortController().signal);
- assert.equal(tokenChecks,1);assert.equal(chatCalls,2);assert(result.text.includes('staircase'));assert(!result.text.includes('dull amber'));assert.equal(seen[0].max_tokens,ctx.R.storyBudget(state));assert(seen[1].max_tokens<=224);
+ assert.equal(tokenChecks,1);assert.equal(chatCalls,2);assert(result.text.includes('staircase'));assert(!result.text.includes('dull amber'));assert.equal(seen[0].max_tokens,ctx.R.storyBudget(state));assert(seen[1].max_tokens===seen[0].max_tokens);
  const record=JSON.parse(disk.get('story-1:play-1'));assert.equal(record.messageCount,2);assert(!JSON.stringify(record).includes('PRIVATE SECRET'));
  assert(!JSON.stringify(record).includes('staircase'));assert(state.chat_history.length===3);
  phase='bad';await assert.rejects(ctx.R.completeTurn(prompt,state,new AbortController().signal),e=>e.name==='StoryDraftNeedsReview'&&e.draft.includes('dull amber'));assert.equal(state.chat_history.length,3);
@@ -38,16 +38,16 @@ function method(name){const i=html.indexOf('            '+name),j=html.indexOf('
  state.chat_history=[prior,{type:'chat',character_id:'u',id:'old',content:'Scan the map.'},{type:'chat',character_id:'n',id:'old-result',content:'The map shows an exit. The signal invites another scan.'},current];
  const payload=()=>ctx.SM.attach({text:'',images:[]},ctx.SM.meta({...comp,charToAct:narrator},state,state.chat_history));
  phase='retreat-wrong';let begin=chatCalls;const escaped=await ctx.R.completeTurn(payload(),state,new AbortController().signal);
- assert.equal(chatCalls-begin,2);assert(escaped.text.includes('run away'));assert(!escaped.text.includes('scan'));assert.equal(state.chat_history.length,4);assert(seen.at(-2).messages[0].content.length<=3400);assert(seen.at(-2).max_tokens<=768);assert(seen.at(-1).max_tokens<=224);
+ assert.equal(chatCalls-begin,2);assert(escaped.text.includes('run away'));assert(!escaped.text.includes('scan'));assert.equal(state.chat_history.length,4);assert(seen.at(-2).messages[0].content.length<=3400);assert(seen.at(-2).max_tokens<=768);assert(seen.at(-1).max_tokens===seen.at(-2).max_tokens);
  phase='retreat-refused';begin=chatCalls;await assert.rejects(ctx.R.completeTurn(payload(),state,new AbortController().signal),e=>e.name==='StoryDraftNeedsReview'&&e.issue==='retreat-unresolved');assert.equal(chatCalls-begin,2);assert.equal(state.chat_history.length,4);
  // Transport failures: preserve complete, action-resolving partial prose; do
  // not accept a disconnected fragment that never addresses the request.
  const nativeCall=ctx.APIService.callAI;
  let calls=0;
- ctx.APIService.callAI=async function(p,j,signal,silent,o){calls++;o.onToken?.('You run away from the cavern. Its light recedes behind you. A new');throw Error('Connection timed out');};
+ ctx.APIService.callAI=async function(p,j,signal,silent,o){calls++;o.onToken?.('You run away from the cavern. Its light recedes behind you. The tunnel opens onto a clear road, where a sign points toward the nearest village. The opening is now well behind you, beyond a bend in the road. Traffic on the road continues normally. A new');throw Error('Connection timed out');};
  const partial=await ctx.R.completeTurn(payload(),state,new AbortController().signal);
- assert.equal(calls,1);assert.equal(partial.text,'You run away from the cavern. Its light recedes behind you.');
- calls=0;ctx.APIService.callAI=async function(p,j,signal,silent,o){calls++;if(calls===1){o.onToken?.('The cavern hums. The light glows');throw Error('Connection timed out');}assert(p.text.includes('Avoid this problem: model response timed out'));return {text:'You run away from the cavern. Its light recedes behind you.',finishReason:'stop'};};
+ assert.equal(calls,1);assert.equal(partial.text,'You run away from the cavern. Its light recedes behind you. The tunnel opens onto a clear road, where a sign points toward the nearest village. The opening is now well behind you, beyond a bend in the road. Traffic on the road continues normally.');
+ calls=0;ctx.APIService.callAI=async function(p,j,signal,silent,o){calls++;if(calls===1){o.onToken?.('The cavern hums. The light glows');throw Error('Connection timed out');}assert(p.text.includes('Avoid this problem: model response timed out'));return {text:'You run away from the cavern. Its light recedes behind you. The tunnel opens onto a clear road, where a sign points toward the nearest village. The opening is now well behind you, beyond a bend in the road. Traffic on the road continues normally.',finishReason:'stop'};};
  const recovered=await ctx.R.completeTurn(payload(),state,new AbortController().signal);assert.equal(calls,2);assert(recovered.text.includes('run away'));assert.equal(state.chat_history.length,4);
  calls=0;const aborted=new AbortController();ctx.APIService.callAI=async()=>{calls++;aborted.abort();throw new DOMException('Aborted','AbortError');};
  await assert.rejects(ctx.R.completeTurn(payload(),state,aborted.signal),e=>e.name==='AbortError');assert.equal(calls,1);ctx.APIService.callAI=nativeCall;

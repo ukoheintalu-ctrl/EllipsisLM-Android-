@@ -74,6 +74,29 @@
             try{native.postMessage(JSON.stringify({id,action:'kobold',path:url.pathname,method,body:body||''}));}catch(e){finish(s,id,e);}
         });
     }
+    // Fail closed on the server's actual advertised model, not the saved model
+    // setting or a user-supplied request alias. Recheck every generation so a
+    // Termux restart into the old model cannot reuse a stale approval.
+    const REQUIRED_LOCAL_MODEL='qwen2.5-3b-instruct-q4_k_m';
+    function isRequiredLocalModel(id){
+        if(typeof id!=='string')return false;
+        return id.trim().toLowerCase().replace(/^koboldcpp\//,'').replace(/\.gguf$/,'')===REQUIRED_LOCAL_MODEL;
+    }
+    async function verifyLocalModel(signal){
+        if(signal?.aborted)throw new DOMException('Aborted','AbortError');
+        const ctrl=new AbortController(),cancel=()=>ctrl.abort();
+        signal?.addEventListener('abort',cancel,{once:true});
+        const timer=setTimeout(cancel,5000);
+        const error=()=>Object.assign(new Error('EllipsisLM requires Qwen2.5 3B Instruct Q4_K_M. Stop the old model, run the new 3B setup script, and retry.'),{name:'LocalModelRequired',diagnosticCode:'local-model-required'});
+        try{
+            const res=await localFetch(new URL('http://127.0.0.1:5001/v1/models'),'GET',null,ctrl.signal);
+            if(!res.ok)throw error();
+            const data=await res.json(),models=Array.isArray(data?.data)?data.data:[];
+            if(models.length!==1||!isRequiredLocalModel(models[0]?.id))throw error();
+            return models[0].id;
+        }catch(e){if(signal?.aborted)throw new DOMException('Aborted','AbortError');throw error();}
+        finally{clearTimeout(timer);signal?.removeEventListener('abort',cancel);}
+    }
     const verified=new Set();
     const isFreeId=id=>typeof id==='string'&&/^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._:/-]*:free$/i.test(id)&&id.length<=180;
     const freeCatalog=async(signal)=>{
@@ -107,6 +130,13 @@
             const postPaths=['/v1/chat/completions','/api/extra/abort','/api/extra/tokencount'];
             if(url.search||url.hash||url.username||url.password||!(method==='GET'&&getPaths.includes(url.pathname)||method==='POST'&&postPaths.includes(url.pathname)))
                 throw new Error('Only local KoboldCPP text inference and read-only model metadata are available.');
+            if(method==='POST'&&url.pathname==='/v1/chat/completions'){
+                const model=await verifyLocalModel(init.signal);
+                const body=JSON.parse(init.body||'{}');
+                if(!Array.isArray(body.messages)||!body.messages.length)
+                    throw new Error('Invalid local text request.');
+                return localFetch(url,method,JSON.stringify({...body,model}),init.signal);
+            }
             return localFetch(url,method,init.body,init.signal);
         }
         if(url.protocol==='http:')throw new Error('Only HTTPS services and on-device KoboldCPP are permitted.');
@@ -212,6 +242,6 @@
         walk(result);return result;
     }
     window.EllipsisFreeModels=Object.freeze({models:allowed,assertAllowed,connect,freeCatalog});
-    window.AndroidFree=Object.freeze({call,copy,external,speak,stopSpeech,makeAmbient,sanitizeBackup,validBody,downloadInstaller});
+    window.AndroidFree=Object.freeze({call,copy,external,speak,stopSpeech,makeAmbient,sanitizeBackup,validBody,downloadInstaller,verifyLocalModel,isRequiredLocalModel});
     window.EllipsisInstall=Object.freeze({install:()=>alert('EllipsisLM is already installed as an Android app.')});
 })();

@@ -31,13 +31,13 @@ termux-setup-storage
 bash ~/storage/downloads/kobold-install.sh
 ```
 
-Approve Termux's storage prompt, review the script, and confirm the install. This clones the official KoboldCPP source, compiles it, and downloads Gemma 3 1B Instruct Q4_K_M from the GGML project's HuggingFace repository. Use Wi-Fi, leave several GB free, and keep Termux open. No payment or cloud account is used. It creates a restart launcher:
+Approve Termux's storage prompt, review the script, and confirm the install. Starting with Android 3.2, this reuses an existing working KoboldCPP installation or builds it if missing, downloads the official Qwen2.5-3B-Instruct Q4_K_M GGUF (approximately 2.1 GB), and verifies its pinned SHA-256 checksum. Use Wi-Fi, leave at least 5 GB free, and keep Termux open. Stop the old server with Ctrl+C before upgrading. Existing model files and saved stories are not deleted. No payment or cloud account is used. It creates a restart launcher:
 
 ```bash
 bash ~/start-ellipsislm-kobold.sh
 ```
 
-After the local server reports it is running, choose **Local KoboldCPP** in EllipsisLM's Model settings and test the connection. The app translates localhost requests to a native HTTP connection at **127.0.0.1:5001**. The server is loopback-only, redirects are disallowed, and the Android app still prohibits cleartext traffic to other hosts. The native connection streams response chunks to the bundled app. Android may pause or stop Termux during prolonged background operation; reopen Termux and relaunch the server if needed. Press Ctrl+C in Termux to stop the server. Keep context size small initially. Larger models may run poorly or fail on low-RAM phones.
+After the local server reports it is running, choose **Local KoboldCPP** in EllipsisLM's Model settings and test the connection. Android 3.2 requires the specific Qwen2.5-3B-Instruct Q4_K_M server-reported identity; 1B, unknown, and other model identities are refused. The installer starts with 4096 context tokens and four CPU threads. OpenRouter remains separately selectable, free-only. The app translates localhost requests to a native HTTP connection at **127.0.0.1:5001**. The server is loopback-only, redirects are disallowed, and the Android app still prohibits cleartext traffic to other hosts. The native connection streams response chunks to the bundled app. Android may pause or stop Termux during prolonged background operation; reopen Termux and relaunch the server if needed. Press Ctrl+C in Termux to stop the server. Keep context size small initially. Larger models may run poorly or fail on low-RAM phones.
 
 Official docs: https://github.com/LostRuins/koboldcpp#compiling-on-android-termux-installation
 
@@ -54,7 +54,7 @@ You may enable Vision Bridge with OpenRouter's Free Models Router for text-only 
 - Images: Pollinations Classic SANA, 45-second per-IP limit, up to 768×768, wordmark, text-to-image only. Internet required, no account, no paid fallback. The free service was previously tested in the web preview; native APK network calls have not been tested.
 - Voice: Android offline TTS voice, not customized Gemini speech; select/download an offline voice in your phone's system settings if missing.
 - Music: original locally generated ambient pads, not equivalent to Lyria AI music generation. Paid music providers are disabled.
-- Vision: free OpenRouter router online. The starter local Gemma 3 1B file is configured as text-only. Local image creation, reference-image editing, ComfyUI, LM Studio, automated native GPU installs, and Electron-only functions are not provided as working Android features.
+- Vision: free OpenRouter router online. The required local Qwen2.5-3B-Instruct Q4_K_M model is text-only. Local image creation, reference-image editing, ComfyUI, LM Studio, automated native GPU installs, and Electron-only functions are not provided as working Android features.
 - Files: Android's system picker is used. Single export size limit is 128 MB; imported material is subject to device memory. Full backup omits configured API secret fields. Export a backup before uninstalling.
 - No payment details or secrets are packaged. Provider quotas are subject to change. Remote asset discovery and cloud generation require internet; local inference and basic bundled UI do not after the provider and assets are installed. Accessing external images or using cloud AI may transmit story information to those services.
 - Upstream source code is Apache-2.0 licensed. See LICENSE and NOTICE. Two embedded third-party Firebase key literals were removed before public publication; related third-party discovery integrations may not work.
@@ -217,3 +217,9 @@ Research informing the design:
 
 Regression tests use synthetic originals and mocked inference. Physical Android
 and live local/cloud literary quality require the on-device tests.
+
+## Android 3.2: 3B-only local model and story recovery
+
+- The previous 1B local setup is no longer accepted. Use the bundled setup script to migrate without reinstalling Termux or deleting stories. The model weights are downloaded separately from the APK. The application validates the single advertised model identity for each local inference request; checksum verification is performed by the installer, not by the HTTP service.
+- The local story path no longer imposes character-name stops or trims a complete generated turn to an arbitrary length. A retry retains the selected output budget and scene context; very short, unresolved or incomplete drafts are sent to editable review rather than silently replacing valid prose. A completed prefix must retain most of the draft and pass validation.
+- These are application-level safeguards, not proof that the model will produce high-quality prose. Actual phone speed, model adherence, and sustained thermal behavior require on-device testing.

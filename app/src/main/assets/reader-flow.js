@@ -22,9 +22,9 @@ const ReaderFlow = {
     },
     complete(text){
         const t=this.splitStatus(text).prose;
-        if(!t)return false;
+        if(!t||t.lastIndexOf("“")>t.lastIndexOf("”")||(t.match(/"/g)||[]).length%2===1)return false;
         // Sentence punctuation followed by optional closing dialogue/Markdown marks.
-        return /[.!?…][”’"'»\])}*_~`]*\s*$/u.test(t) && !/\b(?:Mr|Mrs|Ms|Dr|Prof|St|vs|e\.g|i\.e)\.[”’"'»\])}*_~`]*$/i.test(t);
+        return !/(?:…|\.{3})[”’"'»\])}*_~`]*\s*$/u.test(t) && /[.!?][”’"'»\])}*_~`]*\s*$/u.test(t) && !/\b(?:Mr|Mrs|Ms|Dr|Prof|St|vs|e\.g|i\.e)\.[”’"'»\])}*_~`]*$/i.test(t);
     },
     completePrefix(text){
         const t=String(text||'').trim();
@@ -32,7 +32,7 @@ const ReaderFlow = {
         for(const m of t.matchAll(/[.!?…]+[”’"'»\])}*_~`]*(?=\s|$)/gu)){
             const i=m.index+m[0].length;
             const prev=t.slice(Math.max(0,i-15),i);
-            if(!/\b(?:Mr|Mrs|Ms|Dr|Prof|St|vs|e\.g|i\.e)\.[”’"'»\])}*_~`]*$/i.test(prev))end=i;
+            if(!/(?:…|\.{3})[”’"'»\])}*_~`]*$/u.test(prev)&&!/\b(?:Mr|Mrs|Ms|Dr|Prof|St|vs|e\.g|i\.e)\.[”’"'»\])}*_~`]*$/i.test(prev)&&this.complete(t.slice(0,i)))end=i;
         }
         return t.slice(0,end).trim();
     },
@@ -100,7 +100,7 @@ const ReaderFlow = {
         const configured=local?this.storyBudget(state,options.storyOpening):null;
         const tokens=local?Math.min(configured,Number(options.storyTokenLimit)||configured):null;
         const input=this.guidance(prompt,state,tokens||768);
-        const first=await APIService.callAI(input,false,signal,!!options.silent,{...options,returnMeta:true,...(local?{max_tokens:tokens,readerStoryTurn:true}:{} )});
+        const first=await APIService.callAI(input,false,signal,!!options.silent,{...options,returnMeta:true,...(local?{max_tokens:tokens,readerStoryTurn:true,skipCharacterStops:true}:{} )});
         const data=typeof first==='string'?{text:first}:first||{text:''};
         const text=String(data.text||'').trim();
         data.limitReached=data.finishReason==='length';
@@ -117,7 +117,7 @@ const ReaderFlow = {
             if(!this.complete(data.text)&&typeof options.validateDraft==='function'){data.invalidDraft='incomplete ending';return data;}
             if(!this.complete(data.text))throw Error('The model stopped before completing a sentence. Your action is still saved; retry with a larger response limit.');
         }
-        data.text=GenerationOptions.limit(data.text||text,state);
+        data.text=local?String(data.text||text).trim():GenerationOptions.limit(data.text||text,state);
         return data;
     },
     lastAI(controller,state=ReactiveStore.state){
@@ -224,7 +224,7 @@ const ReaderFlow = {
         container.replaceChildren();container.classList.remove('hidden');
         const panel=document.createElement('section');panel.className='reader-choice-panel reader-draft-review';
         const title=document.createElement('strong');title.textContent='Review the AI draft';
-        const detail=document.createElement('p');detail.className='reader-choice-status';detail.textContent='Your action is saved. The AI draft may repeat the scene or ignore your action. Edit it, use it anyway, or retry with a shorter prompt.';
+        const detail=document.createElement('p');detail.className='reader-choice-status';detail.textContent='Your action is saved. The AI draft may repeat the scene or ignore your action. Edit it, use it anyway, or retry with the same response length.';
         const box=document.createElement('textarea');box.rows=4;box.value=String(draft||'');box.setAttribute('aria-label','Edit AI draft');box.style.cssText='width:100%;min-height:90px;max-height:180px;background:#191b1d;border:1px solid #53595f;color:inherit;border-radius:6px;padding:8px;resize:vertical;';
         const controls=document.createElement('div');controls.style.cssText='display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;';
         const accept=document.createElement('button');accept.type='button';accept.className='reader-primary';accept.textContent='Use this draft';accept.disabled=!box.value.trim();box.oninput=()=>accept.disabled=!box.value.trim();
